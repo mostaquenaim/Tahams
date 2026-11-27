@@ -84,6 +84,7 @@ describe('route access policies', () => {
     ['GET /admin/admin-all-carts', P.CUSTOMERS_VIEW],
     ['PUT /admin/sync-sales-count', P.SYSTEM_SYNC],
     ['PUT /admin/update-discount', P.PRICING_DISCOUNT],
+    ['GET /admin/update-discount/preview', P.PRICING_DISCOUNT],
     ['POST /admin/staff', P.STAFF_MANAGE],
     ['POST /admin/staff/promote', P.STAFF_MANAGE],
     ['PATCH /admin/staff/:id', P.STAFF_MANAGE],

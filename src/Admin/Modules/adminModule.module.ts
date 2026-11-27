@@ -59,6 +59,8 @@ import { AuditService } from "src/Rbac/audit.service";
 import { AuditInterceptor } from "src/Rbac/audit.interceptor";
 import { StaffService } from "src/Rbac/staff.service";
 import { RbacController } from "src/Rbac/rbac.controller";
+import { DiscountController } from "../Controllers/discount.controller";
+import { ProductDiscountService } from "../Services/product-discount.service";
 // dotenv.config();
 
 @Module({
@@ -121,9 +123,11 @@ import { RbacController } from "src/Rbac/rbac.controller";
     controllers: [
         AdminController,
         RbacController,
+        DiscountController,
     ],
     providers: [
         AdminService,
+        ProductDiscountService,
         JwtStrategy,
         OrderAccessGuard,
         FirebaseAuthGuard,
