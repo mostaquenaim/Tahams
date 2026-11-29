@@ -86,6 +86,11 @@ import {
   totalPerStockRow,
 } from '../stock';
 import {
+  PAY_LATER_METHODS,
+  PayLaterKind,
+  isPayLaterMethod,
+} from '../payment-methods/payment-method-rules';
+import {
   hasShipped,
   lineTotalFor,
   LinePricing,
@@ -288,13 +293,29 @@ export class AdminService implements OnModuleInit {
     }
     const history = cart[0].history;
 
-    const paymentMethod = await this.getPaymentMethodById(myDto.paymentMethod);
-    history.paymentMethod = paymentMethod;
+    // multipart form fields arrive as strings
+    const methodId = Number(myDto.paymentMethod);
+    const paymentMethod = Number.isInteger(methodId) && methodId > 0
+      ? await this.getPaymentMethodById(methodId)
+      : null;
+
+    if (!paymentMethod) {
+      throw new BadRequestException('Unknown payment method.');
+    }
 
     // Mark the payment as done unless it's 'Cash on Delivery' or 'Pick-Up Point'
-    if (myDto.paymentMethod == '1' || myDto.paymentMethod == '8') {
+    if (this.isPayLaterMethod(paymentMethod)) {
+      history.paymentMethod = paymentMethod;
       history.PaymentDetails = paymentMethod.name;
     } else {
+      // Only methods the storefront offers for paying online - never one
+      // an admin has switched off (it may be an old account number).
+      if (!paymentMethod.isActive || !paymentMethod.payOnline) {
+        throw new BadRequestException(
+          'This payment method is not available. Please choose another one.',
+        );
+      }
+      history.paymentMethod = paymentMethod;
       history.PaymentDone = true;
       history.screenshot = myDto.screenshot;
       history.PaymentDetails = `
@@ -2473,6 +2494,24 @@ export class AdminService implements OnModuleInit {
     return await this.paymentMethodRepo.findOneBy({ id });
   }
 
+  // Cash on delivery and pay-at-pickup are ids 1 and 8 in production, but
+  // ids depend on insert order (the dev seed puts Cash on Delivery at 4), and
+  // a missing row silently saved orders with no payment method, which
+  // crashed the order page. Use the id when that row exists, else match by
+  // name. (Patterns live in payment-methods/payment-method-rules.ts.)
+  async getPayLaterMethod(kind: PayLaterKind) {
+    const { id, name } = PAY_LATER_METHODS[kind];
+    const byId = await this.getPaymentMethodById(id);
+    if (byId) return byId;
+    const all = await this.paymentMethodRepo.find();
+    return all.find((method) => name.test(method.name || '')) || null;
+  }
+
+  // True for cash on delivery / pay at pickup: the money hasn't been taken yet.
+  isPayLaterMethod(method) {
+    return isPayLaterMethod(method);
+  }
+
   // get color by id
   async getColorById(id) {
     return await this.colorRepo.findOneBy({ id });
@@ -3369,9 +3408,21 @@ export class AdminService implements OnModuleInit {
     return this.categoryRepo.save(savedCategory);
   }
 
-  // create new category
+  // create new payment method. Only the name is taken from the request; the
+  // checkout details (instructions, number, online or not) are set on the
+  // Payment methods page, so a new method starts hidden from online payment.
+  // configuredAt is set now so the one-time startup fill of the old
+  // hard-coded details never applies to it (a new "bKash Personal" must not
+  // inherit the merchant number).
   async createPaymentMethod(myDto) {
-    const newPaymentMethod = this.paymentMethodRepo.create({ ...myDto });
+    const name = typeof myDto?.name === 'string' ? myDto.name.trim() : '';
+    if (!name || name.length > 60) {
+      throw new BadRequestException('Payment method name must be 1-60 characters.');
+    }
+    const newPaymentMethod = this.paymentMethodRepo.create({
+      name,
+      configuredAt: new Date(),
+    });
     return this.paymentMethodRepo.save(newPaymentMethod);
   }
 
@@ -3802,8 +3853,8 @@ export class AdminService implements OnModuleInit {
       deliveryStatus: await this.getDeliveryStatusById(1),
       // Checkout only ever records cash on delivery (1) or pay at pickup (8)
       // up front; online payment is recorded later through add-payment.
-      paymentMethod: await this.getPaymentMethodById(
-        Number(myDto?.paymentMethodId) === 8 ? 8 : 1,
+      paymentMethod: await this.getPayLaterMethod(
+        Number(myDto?.paymentMethodId) === 8 ? 'pickup' : 'cod',
       ),
       trackingToken: uuidv4(),
       adminNote: customerNote
@@ -3826,9 +3877,9 @@ export class AdminService implements OnModuleInit {
     myDto.deliveryStatus = await this.getDeliveryStatusById(
       myDto?.deliveryStatusId || 1,
     );
-    myDto.paymentMethod = await this.getPaymentMethodById(
-      myDto?.paymentMethodId || 1,
-    );
+    myDto.paymentMethod = myDto?.paymentMethodId
+      ? await this.getPaymentMethodById(myDto.paymentMethodId)
+      : await this.getPayLaterMethod('cod');
     myDto.trackingToken = uuidv4();
     const newBuy = this.buyingHistoryRepo.create({ ...myDto });
 
