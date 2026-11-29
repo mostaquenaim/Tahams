@@ -85,10 +85,18 @@ import {
   notEnoughStockMessage,
   totalPerStockRow,
 } from '../stock';
+import {
   PAY_LATER_METHODS,
   PayLaterKind,
   isPayLaterMethod,
 } from '../payment-methods/payment-method-rules';
+import {
+  hasShipped,
+  lineTotalFor,
+  LinePricing,
+  snapshotForOldLine,
+  unitPriceOf,
+} from '../order-totals';
 import { BUILT_IN_ROLES } from 'src/Rbac/permissions';
 import { RbacService } from 'src/Rbac/rbac.service';
 
@@ -2756,8 +2764,30 @@ export class AdminService implements OnModuleInit {
       throw new NotFoundException(`Buying history not found.`);
     }
 
-    // Update any column in the buying history
-    Object.assign(history, updates);
+    // Any other column (the order list uses this for the "checked" tick).
+    // Not these: cancel/return go through the status timeline, which puts
+    // stock back and lowers the totals, and the fee/identity must not be
+    // set by hand here.
+    const columnUpdates = { ...(updates || {}) };
+    for (const key of [
+      'id',
+      'trackingToken',
+      'carts',
+      'deliveryStatus',
+      'cancelDate',
+      'returnDate',
+      'deliveryFee',
+      'orderedDeliveryFee',
+      'isDraft',
+    ]) {
+      if (key in columnUpdates) {
+        throw new HttpException(
+          `"${key}" can't be changed here.`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+    }
+    Object.assign(history, columnUpdates);
 
     const result = await this.buyingHistoryRepo.save(history);
     return result;
@@ -2816,40 +2846,81 @@ export class AdminService implements OnModuleInit {
 
   // approve req
   // Approving a cancel/return request takes the requested units off the
-  // order line and puts them back in stock.
+  // order line, lowers the line's total to match, and puts the units back
+  // in stock.
   //   - once only: approving the same request again is refused (it used to
   //     take another unit off every time)
   //   - the units the customer asked for, not always 1, capped at what is
   //     still on the line
+  //   - not on an order that is already cancelled/returned: that whole order
+  //     is already at 0 and back in stock
+  //   - everything on the order gone before it shipped: the delivery fee
+  //     goes too (see dropFeeIfNothingLeft)
+  // Locks: request, then order, then line - a status change locks the order
+  // before its lines too, so the two can't deadlock.
   async updateApproveReq(id: number) {
+    const requestId = Number(id);
+    if (!Number.isInteger(requestId)) {
+      throw new NotFoundException('Request not found.');
+    }
     return this.returnRepo.manager.transaction(async (manager) => {
       const returnRepo = manager.getRepository(this.returnRepo.target);
       // Lock the request, so two clicks at once can't both approve it.
       const [locked] = await manager.query(
-        `SELECT id FROM "returnORcancel" WHERE id = $1 FOR UPDATE`,
-        [Number(id)],
+        `SELECT id, "cartId", "isApproved" FROM "returnORcancel" WHERE id = $1 FOR UPDATE`,
+        [requestId],
       );
-      const entity = locked
-        ? await returnRepo.findOne({
-            where: { id: Number(id) },
-            relations: ['cart'],
-          })
-        : null;
-      if (!entity || !entity.cart) {
+      if (!locked || !locked.cartId) {
         throw new NotFoundException('Request not found.');
       }
-      if (entity.isApproved) {
+      if (locked.isApproved) {
         throw new HttpException(
           'This request is already approved.',
           HttpStatus.CONFLICT,
         );
       }
+      const entity = await returnRepo.findOne({ where: { id: requestId } });
+      const cartId = Number(locked.cartId);
+
+      // An order line's order never changes, so this unlocked read is safe.
+      const [line] = await manager.query(
+        `SELECT "historyId" FROM cart WHERE id = $1`,
+        [cartId],
+      );
+      const historyId = line?.historyId ? Number(line.historyId) : null;
+      if (historyId) {
+        await manager.query(
+          `SELECT id FROM "buying-history" WHERE id = $1 FOR UPDATE`,
+          [historyId],
+        );
+        const [order] = await manager.query(
+          `SELECT h."cancelDate", h."returnDate", d.name AS "statusName"
+             FROM "buying-history" h
+             LEFT JOIN "delivery-status" d ON d.id = h."deliveryStatusId"
+            WHERE h.id = $1`,
+          [historyId],
+        );
+        if (
+          order &&
+          (order.cancelDate ||
+            order.returnDate ||
+            AdminService.isFinalStatusName(order.statusName))
+        ) {
+          throw new HttpException(
+            'This order is already cancelled or returned, so there is nothing left to take off.',
+            HttpStatus.CONFLICT,
+          );
+        }
+      }
 
       const cartRepo = manager.getRepository(this.cartRepo.target);
       await manager.query(`SELECT id FROM cart WHERE id = $1 FOR UPDATE`, [
-        entity.cart.id,
+        cartId,
       ]);
-      const cart = await cartRepo.findOne({ where: { id: entity.cart.id } });
+      const cart = await cartRepo.findOne({ where: { id: cartId } });
+      if (!cart) {
+        throw new NotFoundException('Request not found.');
+      }
       const units = Math.min(
         Math.max(0, Math.floor(Number(entity.quantity) || 0)),
         Number(cart.Quantity) || 0,
@@ -2861,11 +2932,25 @@ export class AdminService implements OnModuleInit {
         );
       }
 
-      await cartRepo.update(cart.id, { Quantity: cart.Quantity - units });
-      await this.putBackStock(manager, [{ cartId: cart.id, units }]);
+      const { amountRemoved } = await this.takeOffLine(manager, cart, units);
+      await this.putBackStock(manager, [{ cartId, units }]);
+      const deliveryFeeDropped = historyId
+        ? await this.dropFeeIfNothingLeft(manager, historyId)
+        : false;
 
-      entity.isApproved = true;
-      return returnRepo.save(entity);
+      await returnRepo.update(requestId, {
+        isApproved: true,
+        unitsRemoved: units,
+        amountRemoved,
+      });
+      const saved = await returnRepo.findOne({ where: { id: requestId } });
+      return {
+        ...saved,
+        // false: an older line the old approval code had already changed, so
+        // its total could not be worked out and was left as it was.
+        totalUpdated: amountRemoved !== null,
+        deliveryFeeDropped,
+      };
     });
   }
 
@@ -3101,6 +3186,17 @@ export class AdminService implements OnModuleInit {
         AdminService.isFinalStatusName(saved.deliveryStatus?.name)
       ) {
         await this.putBackWholeOrder(manager, saved.id);
+        // putBackWholeOrder locked every line, so these updates are safe.
+        await this.clearWholeOrder(manager, saved.id);
+        const [fee] = await manager.query(
+          `SELECT "deliveryFee", "orderedDeliveryFee" FROM "buying-history" WHERE id = $1`,
+          [saved.id],
+        );
+        saved.deliveryFee = Number(fee?.deliveryFee) || 0;
+        saved.orderedDeliveryFee =
+          fee?.orderedDeliveryFee === null || fee?.orderedDeliveryFee === undefined
+            ? null
+            : Number(fee.orderedDeliveryFee);
       }
       return saved;
     });
@@ -3440,8 +3536,27 @@ export class AdminService implements OnModuleInit {
       : []) {
       const cart = await this.cartRepo.findOne({
         where: ownerWhere.map((w) => ({ id: product?.cartId, ...w })),
+        relations: { history: { deliveryStatus: true } },
       });
       if (!cart) continue;
+      const h = cart.history;
+      if (
+        h &&
+        (h.cancelDate ||
+          h.returnDate ||
+          AdminService.isFinalStatusName(h.deliveryStatus?.name))
+      ) {
+        throw new HttpException(
+          'This order is already cancelled or returned.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      if (!(Number(cart.Quantity) > 0)) {
+        throw new HttpException(
+          `"${cart.ProductName}" has already been cancelled or returned.`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
       // Approving puts these units back in stock, so they must be a whole
       // number between 1 and what is on the line (the page's max= is only
       // a hint).
@@ -3580,6 +3695,10 @@ export class AdminService implements OnModuleInit {
       created_at: cart.created_at,
       isBought: cart.isBought,
       totalPrice: cart.totalPrice,
+      // As ordered (Quantity/totalPrice drop when items are cancelled or
+      // returned). Null on lines ordered before these were saved.
+      orderedQuantity: cart.orderedQuantity,
+      orderedTotalPrice: cart.orderedTotalPrice,
       category: cart.category,
       product: cart.product,
       coupon: cart.coupon,
@@ -3600,6 +3719,7 @@ export class AdminService implements OnModuleInit {
         city: cart.history.city,
         phone_no: cart.history.phone_no,
         deliveryFee: cart.history.deliveryFee,
+        orderedDeliveryFee: cart.history.orderedDeliveryFee,
         BuyingDate: cart.history.BuyingDate,
         receivedDate: cart.history.receivedDate,
         processedDate: cart.history.processedDate,
@@ -4053,6 +4173,131 @@ export class AdminService implements OnModuleInit {
     );
   }
 
+  // ---- order totals after cancel/return (rules in order-totals.ts) -------
+  // All of these run inside a transaction with the line(s) already locked.
+
+  // Requests on a line approved by the old code, which took units off
+  // without recording how many.
+  private async oldApprovalsOn(manager: EntityManager, cartId: number) {
+    const [r] = await manager.query(
+      `SELECT count(*)::int AS n FROM "returnORcancel"
+        WHERE "cartId" = $1 AND "isApproved" AND "unitsRemoved" IS NULL`,
+      [cartId],
+    );
+    return Number(r?.n) || 0;
+  }
+
+  // The line as ordered. For a line ordered before that was saved at
+  // checkout it is worked out from the line now and saved; null when it
+  // can't be known (see snapshotForOldLine).
+  private async pricingOf(
+    manager: EntityManager,
+    cart: CartsEntity,
+  ): Promise<LinePricing | null> {
+    if (
+      cart.orderedQuantity !== null &&
+      cart.orderedQuantity !== undefined &&
+      cart.orderedTotalPrice !== null &&
+      cart.orderedTotalPrice !== undefined
+    ) {
+      return {
+        orderedQuantity: cart.orderedQuantity,
+        orderedTotalPrice: cart.orderedTotalPrice,
+        unitPrice: cart.unitPrice ?? null,
+      };
+    }
+    const snap = snapshotForOldLine(
+      cart,
+      await this.oldApprovalsOn(manager, cart.id),
+    );
+    if (!snap) return null;
+    await manager.query(
+      `UPDATE cart SET "orderedQuantity" = $1, "orderedTotalPrice" = $2
+        WHERE id = $3 AND "orderedQuantity" IS NULL`,
+      [snap.orderedQuantity, snap.orderedTotalPrice, cart.id],
+    );
+    return snap;
+  }
+
+  // Takes `units` off an order line and lowers its total to match.
+  // amountRemoved is null when the total couldn't be worked out (an older
+  // line the old approval code had already changed); then only the
+  // quantity changes - unless nothing is left, which is always ৳0.
+  private async takeOffLine(
+    manager: EntityManager,
+    cart: CartsEntity,
+    units: number,
+  ): Promise<{ amountRemoved: number | null }> {
+    const remaining = Math.max(0, Number(cart.Quantity) - units);
+    const pricing = await this.pricingOf(manager, cart);
+    const newTotal =
+      remaining === 0 ? 0 : pricing ? lineTotalFor(pricing, remaining) : null;
+    if (newTotal === null) {
+      await manager.query(`UPDATE cart SET "Quantity" = $1 WHERE id = $2`, [
+        remaining,
+        cart.id,
+      ]);
+      return { amountRemoved: null };
+    }
+    const oldTotal = Number(cart.totalPrice) || 0;
+    const total = Math.min(newTotal, oldTotal);
+    await manager.query(
+      `UPDATE cart SET "Quantity" = $1, "totalPrice" = $2 WHERE id = $3`,
+      [remaining, total, cart.id],
+    );
+    return { amountRemoved: oldTotal - total };
+  }
+
+  // Whole order cancelled/returned: every line to 0 units and ৳0. What was
+  // ordered stays in orderedQuantity/orderedTotalPrice (saved first for
+  // older lines where it can be known).
+  private async clearWholeOrder(manager: EntityManager, historyId: number) {
+    const lines = await manager.getRepository(CartsEntity).find({
+      where: { history: { id: historyId } },
+      order: { id: 'ASC' },
+    });
+    for (const cart of lines) {
+      if (Number(cart.Quantity) > 0) await this.pricingOf(manager, cart);
+      await manager.query(
+        `UPDATE cart SET "Quantity" = 0, "totalPrice" = 0 WHERE id = $1`,
+        [cart.id],
+      );
+    }
+    await this.dropFeeIfNothingLeft(manager, historyId);
+  }
+
+  // Nothing left on the order and it never shipped: drop the delivery fee
+  // too, keeping the original in orderedDeliveryFee. An order that shipped
+  // keeps its fee (the courier was booked or paid). Order row must be
+  // locked. Returns whether the fee was dropped.
+  private async dropFeeIfNothingLeft(
+    manager: EntityManager,
+    historyId: number,
+  ): Promise<boolean> {
+    const [h] = await manager.query(
+      `SELECT "deliveryFee", "droppedOffDate", "outDate", "deliveredDate",
+              "returnDate", "courierInfoId"
+         FROM "buying-history" WHERE id = $1`,
+      [historyId],
+    );
+    if (!h || !(Number(h.deliveryFee) > 0) || hasShipped(h)) return false;
+    const [c] = await manager.query(
+      `SELECT count(*)::int AS lines,
+              count(*) FILTER (WHERE "Quantity" > 0)::int AS "withItems"
+         FROM cart WHERE "historyId" = $1`,
+      [historyId],
+    );
+    if (!(Number(c?.lines) > 0) || Number(c?.withItems) > 0) return false;
+    await manager.query(
+      `UPDATE "buying-history"
+          SET "orderedDeliveryFee" = COALESCE("orderedDeliveryFee", "deliveryFee"),
+              "deliveryFee" = 0
+        WHERE id = $1`,
+      [historyId],
+    );
+    return true;
+  }
+
   // create new cart object
   // Runs inside createNewBuy's transaction: if ANY line fails, the whole
   // order rolls back - no order row, no claimed carts, no stock change.
@@ -4183,12 +4428,12 @@ export class AdminService implements OnModuleInit {
       // What this line took, so a cancel/return can put exactly that back.
       cart.stockTakenQuantity = Number(cart.Quantity);
       cart.restockedQuantity = 0;
-      cart.totalPrice = Math.ceil(
-        (cart.product.sellingPrice -
-          (cart.product.sellingPrice * cart.product.discountPercentage) / 100 +
-          (cart.product.sellingPrice * cart.product.vatPercentage) / 100) *
-          cart.Quantity,
-      );
+      const unit = unitPriceOf(cart.product);
+      cart.totalPrice = Math.ceil(unit * cart.Quantity);
+      // The line as ordered, kept when items are later cancelled/returned.
+      cart.unitPrice = unit;
+      cart.orderedQuantity = Number(cart.Quantity);
+      cart.orderedTotalPrice = cart.totalPrice;
       cart.history = buy;
       await cartRepo.save(cart);
       attached += 1;
