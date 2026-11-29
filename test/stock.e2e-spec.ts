@@ -917,12 +917,14 @@ describe('putting stock back', () => {
       expect(await stockOf(psc)).toBe(5);
     });
 
-    it('approving on an already-cancelled order does not put stock back twice', async () => {
+    it('approving on an already-cancelled order is refused and does not put stock back twice', async () => {
       const { who, cart, order, psc } = await orderOf(5, 3);
       const r = (await request(order, who, cart, 2)).createdReturns[0];
       await cancel(order.trackingToken);
       expect(await stockOf(psc)).toBe(5);
-      await admin.updateApproveReq(r.id);
+      await expect(admin.updateApproveReq(r.id)).rejects.toThrow(
+        /already cancelled or returned/,
+      );
       expect(await stockOf(psc)).toBe(5);
     });
 

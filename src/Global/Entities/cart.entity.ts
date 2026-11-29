@@ -52,6 +52,19 @@ export class CartsEntity {
     @Column({ type: 'int', default: 0 })
     restockedQuantity: number
 
+    // The line as it was ordered, saved at checkout. Quantity/totalPrice go
+    // down when items are cancelled or returned; these never change. NULL for
+    // lines ordered before they were saved (see order-totals.ts).
+    @Column({ type: 'int', nullable: true })
+    orderedQuantity: number | null
+
+    @Column({ type: 'int', nullable: true })
+    orderedTotalPrice: number | null
+
+    // One unit's price at checkout, not rounded (price - discount + vat).
+    @Column({ type: 'double precision', nullable: true })
+    unitPrice: number | null
+
     @ManyToOne(() => SubSubCategoryEntity, (category) => category.carts)
     category: SubSubCategoryEntity
 

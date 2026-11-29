@@ -17,6 +17,16 @@ export class ReturnEntity {
     @Column({ nullable: true })
     reason: string
 
+    // Set when approved: units taken off the order line, and how much the
+    // line total went down. NULL on requests approved before these were
+    // recorded. amountRemoved is also NULL when the line couldn't be repriced
+    // (an older line already changed by the old approval code).
+    @Column({ type: 'int', nullable: true })
+    unitsRemoved: number | null
+
+    @Column({ type: 'int', nullable: true })
+    amountRemoved: number | null
+
     @ManyToOne(() => CartsEntity, (cart) => cart.returns)
     cart: CartsEntity
 }

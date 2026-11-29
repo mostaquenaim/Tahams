@@ -22,6 +22,8 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:rbac": "jest --config ./test/jest-rbac-e2e.json --runInBand",
     "test:stock": "jest --config ./test/jest-stock-e2e.json --runInBand",
+    "test:totals": "jest --config ./test/jest-totals-e2e.json --runInBand",
+    "totals:check": "ts-node -r tsconfig-paths/register scripts/order-totals-check.ts",
     "stock:check": "ts-node -r tsconfig-paths/register scripts/stock-check.ts",
     "stock:fix-labels": "ts-node -r tsconfig-paths/register scripts/stock-fix-labels.ts"
   },
