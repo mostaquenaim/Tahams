@@ -43,6 +43,11 @@ export class BuyingHistoryEntity {
   @Column()
   deliveryFee: number
 
+  // The delivery fee before it was dropped (everything cancelled before the
+  // order shipped). NULL = never dropped.
+  @Column({ type: 'int', nullable: true })
+  orderedDeliveryFee: number | null
+
   @Column()
   BuyingDate: Date
 

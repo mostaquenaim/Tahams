@@ -10,6 +10,8 @@ import { CustomerController } from 'src/Customer/Controllers/customer.controller
 import { EmployeeController } from 'src/Employee/Controllers/employee.controller';
 import { RbacController } from './rbac.controller';
 import { DiscountController } from 'src/Admin/Controllers/discount.controller';
+import { SiteSettingsController } from 'src/Admin/site-settings/site-settings.controller';
+import { PaymentMethodsController } from 'src/Admin/payment-methods/payment-methods.controller';
 import { ACCESS_POLICY_KEY, PERMISSIONS_KEY } from './access.decorators';
 
 // Every HTTP route the app serves, read from controller metadata. Used by
@@ -23,6 +25,8 @@ export const CONTROLLERS = [
   EmployeeController,
   RbacController,
   DiscountController,
+  SiteSettingsController,
+  PaymentMethodsController,
 ];
 
 export type RouteInfo = {

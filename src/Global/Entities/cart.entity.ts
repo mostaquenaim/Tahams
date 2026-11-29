@@ -40,6 +40,31 @@ export class CartsEntity {
     @Column({default:0})
     totalPrice: number
 
+    // Units this line took from stock when the order was placed. NULL for
+    // lines ordered before this was recorded (the old checkout sometimes
+    // sold without taking stock), so those are never put back automatically.
+    @Column({ type: 'int', nullable: true })
+    stockTakenQuantity: number | null
+
+    // Units of this line already put back in stock (cancel, return, order
+    // deleted, approved return request). Never more than stockTakenQuantity,
+    // so nothing is put back twice.
+    @Column({ type: 'int', default: 0 })
+    restockedQuantity: number
+
+    // The line as it was ordered, saved at checkout. Quantity/totalPrice go
+    // down when items are cancelled or returned; these never change. NULL for
+    // lines ordered before they were saved (see order-totals.ts).
+    @Column({ type: 'int', nullable: true })
+    orderedQuantity: number | null
+
+    @Column({ type: 'int', nullable: true })
+    orderedTotalPrice: number | null
+
+    // One unit's price at checkout, not rounded (price - discount + vat).
+    @Column({ type: 'double precision', nullable: true })
+    unitPrice: number | null
+
     @ManyToOne(() => SubSubCategoryEntity, (category) => category.carts)
     category: SubSubCategoryEntity
 
