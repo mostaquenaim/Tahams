@@ -78,7 +78,7 @@ All routes below are served under the `/api/admin` prefix unless noted otherwise
 
 **Marketing**
 - Banners (create, update, delete, replace image)
-- Pop-ups (create, view active/all, update)
+- Pop-ups: scheduled in Bangladesh time, at most one live at a time (enforced by the database), see `src/Admin/pop-ups/` and `npm run test:pop-ups`
 - New arrivals (create, discontinue)
 
 **Messaging**

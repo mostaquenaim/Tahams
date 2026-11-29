@@ -35,7 +35,8 @@ import { MessageEntity } from "src/Global/Entities/messages.entity";
 import { NewArrivalEntity } from "src/Global/Entities/new-arrival.entity";
 import { HomeSectionEntity } from "src/Global/Entities/home-section.entity";
 import { PopUpEntity } from "src/Global/Entities/pop-up.entity";
-import { ActivePopUpEntity } from "src/Global/Entities/active-pop-up.entity";
+import { PopUpsController } from "../pop-ups/pop-ups.controller";
+import { PopUpsService } from "../pop-ups/pop-ups.service";
 import { JwtModule } from "@nestjs/jwt";
 import { BlacklistToken } from "src/Global/Entities/blacklist-token.entity";
 import { PassportModule } from "@nestjs/passport";
@@ -75,7 +76,6 @@ import { RbacController } from "src/Rbac/rbac.controller";
         }),
 
         TypeOrmModule.forFeature([
-            ActivePopUpEntity,
             ActivityEntity,
             AdminEntity,
             BannerEntity,
@@ -121,6 +121,7 @@ import { RbacController } from "src/Rbac/rbac.controller";
     controllers: [
         AdminController,
         RbacController,
+        PopUpsController,
     ],
     providers: [
         AdminService,
@@ -135,6 +136,7 @@ import { RbacController } from "src/Rbac/rbac.controller";
         AuditService,
         // Global: records every staff write (see src/Rbac/audit.interceptor).
         { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
+        PopUpsService,
     ],
 })
 
