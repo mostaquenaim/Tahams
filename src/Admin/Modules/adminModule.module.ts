@@ -35,7 +35,8 @@ import { MessageEntity } from "src/Global/Entities/messages.entity";
 import { NewArrivalEntity } from "src/Global/Entities/new-arrival.entity";
 import { HomeSectionEntity } from "src/Global/Entities/home-section.entity";
 import { PopUpEntity } from "src/Global/Entities/pop-up.entity";
-import { ActivePopUpEntity } from "src/Global/Entities/active-pop-up.entity";
+import { PopUpsController } from "../pop-ups/pop-ups.controller";
+import { PopUpsService } from "../pop-ups/pop-ups.service";
 import { JwtModule } from "@nestjs/jwt";
 import { BlacklistToken } from "src/Global/Entities/blacklist-token.entity";
 import { PassportModule } from "@nestjs/passport";
@@ -83,7 +84,6 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
         }),
 
         TypeOrmModule.forFeature([
-            ActivePopUpEntity,
             ActivityEntity,
             AdminEntity,
             BannerEntity,
@@ -130,6 +130,7 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
     controllers: [
         AdminController,
         RbacController,
+        PopUpsController,
         DiscountController,
         SiteSettingsController,
         PaymentMethodsController,
@@ -149,6 +150,7 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
         AuditService,
         // Global: records every staff write (see src/Rbac/audit.interceptor).
         { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
+        PopUpsService,
         SiteSettingsService,
         PaymentMethodsService,
     ],

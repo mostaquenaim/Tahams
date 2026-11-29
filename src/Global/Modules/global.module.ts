@@ -31,7 +31,6 @@ import { MessageEntity } from '../Entities/messages.entity';
 import { UnreadMessageEntity } from '../Entities/unreadMessage.entity';
 import { NewArrivalEntity } from '../Entities/new-arrival.entity';
 import { PopUpEntity } from '../Entities/pop-up.entity';
-import { ActivePopUpEntity } from '../Entities/active-pop-up.entity';
 import { BlacklistToken } from '../Entities/blacklist-token.entity';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { CustomizationRequestEntity } from '../Entities/customization-request.entity';
@@ -64,7 +63,6 @@ import { CustomerActivityEntity } from '../Entities/customer-activity.entity';
             inject: [ConfigService],
         }),
         TypeOrmModule.forFeature([
-            ActivePopUpEntity,
             ActivityEntity,
             BannerEntity,
             BlacklistToken,

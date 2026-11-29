@@ -754,21 +754,7 @@ export class AdminController {
     return this.adminService.saveHomeSections(body?.sections);
   }
 
-  // view active pop up
-  @Public()
-  @Get('view-active-pop-up')
-  async viewActivePopUp() {
-    const result = await this.adminService.viewActivePopUp();
-    return result;
-  }
-
-  // view all pop up
-  @Public()
-  @Get('view-all-pop-up')
-  async viewAllPopUp() {
-    const result = await this.adminService.viewAllPopUp();
-    return result;
-  }
+  // Pop-up routes live in src/Admin/pop-ups/pop-ups.controller.ts.
 
   // view genders
   @Public()
@@ -927,17 +913,6 @@ export class AdminController {
   @Put('update-customization-request/:id')
   updateCustomReq(@Param('id') id: string, @Body() mydata) {
     return this.adminService.updateCustomReq(id, mydata);
-  }
-
-  //update active pop up
-  @RequirePermissions(P.CONTENT_MANAGE)
-  @Put('update-active-pop-up/:id')
-  // @UsePipes(ValidationPipe)
-  async updateActivePop(
-    @Param('id') id: number,
-    // @Body() myDto,
-  ) {
-    return this.adminService.updateActivePop(id);
   }
 
   //update sub sub category by id
@@ -1499,33 +1474,6 @@ export class AdminController {
   @Patch('discontinue-new-arrival/:id')
   async discontinueNewArrival(@Param('id', ParseIntPipe) id: number) {
     return this.adminService.discontinueNewArrival(id);
-  }
-
-  //add pop up
-  @RequirePermissions(P.CONTENT_MANAGE)
-  @Post('/add-new-pop-up')
-  @UseInterceptors(
-    FileInterceptor('filename', {
-      fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/^.*\.(jpg|webp|png|jpeg|gif)$/))
-          cb(null, true);
-        else {
-          cb(new MulterError('LIMIT_UNEXPECTED_FILE', 'filename'), false);
-        }
-      },
-      limits: { fileSize: 30000000 },
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, file.originalname + '-' + Date.now());
-        },
-      }),
-    }),
-  )
-  @UsePipes(new ValidationPipe())
-  addNewPopUp(@Body() mydata, @UploadedFile() imageobj: Express.Multer.File) {
-    mydata.filename = imageobj.filename;
-    return this.adminService.addNewPopUp(mydata);
   }
 
   // product pictures add

@@ -36,7 +36,6 @@ import { ProductSizeCategoryEntity } from '../src/Global/Entities/productSizeCat
 import { CouponEntity } from '../src/Global/Entities/coupon.entity';
 import { BannerEntity } from '../src/Global/Entities/banner.entity';
 import { PopUpEntity } from '../src/Global/Entities/pop-up.entity';
-import { ActivePopUpEntity } from '../src/Global/Entities/active-pop-up.entity';
 import { NewArrivalEntity } from '../src/Global/Entities/new-arrival.entity';
 import { PaymentMethodEntity } from '../src/Global/Entities/paymentMethod.entity';
 import { DeliveryStatusEntity } from '../src/Global/Entities/deliveryStatus.entity';
@@ -105,7 +104,6 @@ async function run() {
     const couponRepo = app.get<Repository<CouponEntity>>(getRepositoryToken(CouponEntity));
     const bannerRepo = app.get<Repository<BannerEntity>>(getRepositoryToken(BannerEntity));
     const popUpRepo = app.get<Repository<PopUpEntity>>(getRepositoryToken(PopUpEntity));
-    const activePopUpRepo = app.get<Repository<ActivePopUpEntity>>(getRepositoryToken(ActivePopUpEntity));
     const newArrivalRepo = app.get<Repository<NewArrivalEntity>>(getRepositoryToken(NewArrivalEntity));
     const paymentMethodRepo = app.get<Repository<PaymentMethodEntity>>(getRepositoryToken(PaymentMethodEntity));
     const deliveryStatusRepo = app.get<Repository<DeliveryStatusEntity>>(getRepositoryToken(DeliveryStatusEntity));
@@ -573,16 +571,18 @@ async function run() {
     // Pop-ups
     // ---------------------------------------------------------------------
     console.log('Seeding pop-ups...');
-    const welcomePopUp = await upsert(
+    // One live now, one scheduled right after it (windows must not overlap:
+    // the database refuses two enabled pop-ups at the same time).
+    await upsert(
       popUpRepo,
       { title: 'Welcome Offer' },
       {
         title: 'Welcome Offer',
         filename: 'seed-placeholder/popup-welcome.jpg',
         url: '/collections/t-shirts',
-        isActive: true,
-        startDate: now,
-        endDate: in30Days,
+        enabled: true,
+        startsAt: now,
+        endsAt: in30Days,
       },
     );
     await upsert(
@@ -592,15 +592,10 @@ async function run() {
         title: 'Eid Collection',
         filename: 'seed-placeholder/popup-eid.jpg',
         url: '/collections/eid',
-        isActive: false,
-        startDate: now,
-        endDate: in30Days,
+        enabled: true,
+        startsAt: in30Days,
+        endsAt: new Date(in30Days.getTime() + 30 * 24 * 60 * 60 * 1000),
       },
-    );
-    await upsert(
-      activePopUpRepo,
-      { popup: { id: welcomePopUp.id } },
-      { popup: welcomePopUp },
     );
 
     // ---------------------------------------------------------------------
