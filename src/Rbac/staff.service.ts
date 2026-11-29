@@ -22,6 +22,7 @@ import {
 } from './permissions';
 import { RbacService, StaffAccess } from './rbac.service';
 import { AuditDetails } from './audit.interceptor';
+import { GUEST_EMAIL } from 'src/Global/guest-email';
 import {
   CreateRoleDto,
   CreateStaffDto,
@@ -30,9 +31,8 @@ import {
   UpdateStaffDto,
 } from './rbac.dto';
 
-// Synthetic guest identities (see the frontend's utils/guestCustomer.js) can
-// never log in, so they must never become staff.
-const GUEST_EMAIL = /^guest\d+@tahamsbd\.com$/i;
+// Synthetic guest identities can never log in, so they must never become
+// staff. GUEST_EMAIL is shared: src/Global/guest-email.ts.
 // arbitrary constant identifying the RBAC advisory lock
 const RBAC_LOCK_KEY = 7_324_001;
 const BUILT_IN_ORDER = BUILT_IN_ROLES.map((r) => r.key);

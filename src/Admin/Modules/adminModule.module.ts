@@ -41,6 +41,7 @@ import { JwtModule } from "@nestjs/jwt";
 import { BlacklistToken } from "src/Global/Entities/blacklist-token.entity";
 import { PassportModule } from "@nestjs/passport";
 import { OrderAccessGuard } from "../Guards/order-access.guard";
+import { CartOwnerGuard } from "../Guards/cart-owner.guard";
 import { FirebaseAuthGuard } from "../Guards/firebase-auth.guard";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { JwtStrategy } from "../strategies/jwt.strategy";
@@ -60,6 +61,13 @@ import { AuditService } from "src/Rbac/audit.service";
 import { AuditInterceptor } from "src/Rbac/audit.interceptor";
 import { StaffService } from "src/Rbac/staff.service";
 import { RbacController } from "src/Rbac/rbac.controller";
+import { DiscountController } from "../Controllers/discount.controller";
+import { ProductDiscountService } from "../Services/product-discount.service";
+import { SiteSettingEntity } from "src/Global/Entities/site-setting.entity";
+import { SiteSettingsController } from "../site-settings/site-settings.controller";
+import { SiteSettingsService } from "../site-settings/site-settings.service";
+import { PaymentMethodsController } from "../payment-methods/payment-methods.controller";
+import { PaymentMethodsService } from "../payment-methods/payment-methods.service";
 // dotenv.config();
 
 @Module({
@@ -110,6 +118,7 @@ import { RbacController } from "src/Rbac/rbac.controller";
             RoleEntity,
             RolePermissionEntity,
             AuditLogEntity,
+            SiteSettingEntity,
             SizeEntity,
             SubCategoryEntity,
             SubSubCategoryEntity,
@@ -122,11 +131,16 @@ import { RbacController } from "src/Rbac/rbac.controller";
         AdminController,
         RbacController,
         PopUpsController,
+        DiscountController,
+        SiteSettingsController,
+        PaymentMethodsController,
     ],
     providers: [
         AdminService,
+        ProductDiscountService,
         JwtStrategy,
         OrderAccessGuard,
+        CartOwnerGuard,
         FirebaseAuthGuard,
         ConfigService,
         RbacService,
@@ -137,6 +151,8 @@ import { RbacController } from "src/Rbac/rbac.controller";
         // Global: records every staff write (see src/Rbac/audit.interceptor).
         { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
         PopUpsService,
+        SiteSettingsService,
+        PaymentMethodsService,
     ],
 })
 

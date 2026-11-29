@@ -25,6 +25,7 @@ import {
   ParseFilePipeBuilder,
   HttpStatus,
   BadRequestException,
+  ForbiddenException,
   UseGuards,
   Req,
   HttpException,
@@ -44,6 +45,13 @@ import * as path from 'path';
 import { extname } from 'path';
 import * as fs from 'fs';
 import { OrderAccessGuard } from '../Guards/order-access.guard';
+import {
+  CartOwnerGuard,
+  assertCartOwner,
+  isGuestCartEmail,
+  normalizeEmail,
+  requireProvenEmail,
+} from '../Guards/cart-owner.guard';
 import { FirebaseAuthGuard } from '../Guards/firebase-auth.guard';
 import { randomBytes } from 'crypto';
 import cloudinary from '../Services/cloudinary.config';
@@ -158,12 +166,24 @@ export class AdminController {
 
   // Merge a guest's cart/order history into the real account they just
   // logged into or registered as - see AdminService.mergeGuestCart.
-  @Public()
+  // Both sides are checked: the target must be the caller's own, proven
+  // account, and the source must be a guest cart. Otherwise anyone could
+  // move a real customer's cart and orders into their own account.
+  @UseGuards(CartOwnerGuard)
+  @SelfGuarded()
   @Post('merge-guest-cart')
   async mergeGuestCart(
+    @Req() req,
     @Body('guestEmail') guestEmail: string,
     @Body('realEmail') realEmail: string,
   ) {
+    const proven = requireProvenEmail(req);
+    if (normalizeEmail(realEmail) !== proven) {
+      throw new ForbiddenException('Forbidden');
+    }
+    if (!isGuestCartEmail(guestEmail)) {
+      throw new BadRequestException('Only a guest cart can be merged.');
+    }
     return await this.adminService.mergeGuestCart(guestEmail, realEmail);
   }
 
@@ -672,10 +692,14 @@ export class AdminController {
     return this.adminService.deleteCarts(myDto?.checkedItems, myDto?.email);
   }
 
-  // a customer's (or guest's) own cart - never anyone else's
-  @Public()
+  // a customer's (or guest's) own cart - never anyone else's. A real
+  // account's cart needs a token proving that email; a guest cart is
+  // reachable by its unguessable guest email (see CartOwnerGuard).
+  @UseGuards(CartOwnerGuard)
+  @SelfGuarded()
   @Get('get-all-carts')
-  getAllCarts(@Query('email') email: string) {
+  getAllCarts(@Req() req, @Query('email') email: string) {
+    assertCartOwner(req, email);
     return this.adminService.getAllCarts(email);
   }
 
@@ -1417,12 +1441,7 @@ export class AdminController {
     }
   }
 
-  // update discount
-  @RequirePermissions(P.PRICING_DISCOUNT)
-  @Put('update-discount')
-  updateDiscount(@Body() mydata) {
-    return this.adminService.updateDiscount(mydata);
-  }
+  // Bulk discount (PUT /admin/update-discount) lives in DiscountController.
 
   //add new arrivals
   @RequirePermissions(P.CONTENT_MANAGE)

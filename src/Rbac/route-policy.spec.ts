@@ -84,6 +84,7 @@ describe('route access policies', () => {
     ['GET /admin/admin-all-carts', P.CUSTOMERS_VIEW],
     ['PUT /admin/sync-sales-count', P.SYSTEM_SYNC],
     ['PUT /admin/update-discount', P.PRICING_DISCOUNT],
+    ['GET /admin/update-discount/preview', P.PRICING_DISCOUNT],
     ['POST /admin/staff', P.STAFF_MANAGE],
     ['POST /admin/staff/promote', P.STAFF_MANAGE],
     ['PATCH /admin/staff/:id', P.STAFF_MANAGE],
@@ -99,6 +100,11 @@ describe('route access policies', () => {
     ['PUT /admin/pop-ups/:id', P.CONTENT_MANAGE],
     ['PATCH /admin/pop-ups/:id/enabled', P.CONTENT_MANAGE],
     ['DELETE /admin/pop-ups/:id', P.CONTENT_MANAGE],
+    ['GET /admin/site-settings/manage', P.SETTINGS_MANAGE],
+    ['PUT /admin/site-settings/:key', P.SETTINGS_MANAGE],
+    ['DELETE /admin/site-settings/:key', P.SETTINGS_MANAGE],
+    ['GET /admin/payment-methods', P.PAYMENT_METHODS_MANAGE],
+    ['PATCH /admin/payment-methods/:id', P.PAYMENT_METHODS_MANAGE],
   ])('%s requires %s', (key, perm) => {
     const r = byKey(key);
     expect(r.policy).toBe('permissions');
@@ -119,6 +125,9 @@ describe('route access policies', () => {
     'POST /customer/create',
     'GET /admin/pop-ups/live',
     'GET /admin/view-active-pop-up',
+    'GET /admin/site-settings',
+    'GET /admin/checkout/payment-methods',
+    'GET /admin/checkout/delivery-fees',
   ])('storefront / guest route %s stays public', (key) => {
     expect(byKey(key).policy).toBe('public');
   });
