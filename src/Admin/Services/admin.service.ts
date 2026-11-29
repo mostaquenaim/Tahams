@@ -85,6 +85,7 @@ import {
   notEnoughStockMessage,
   totalPerStockRow,
 } from '../stock';
+import {
   PAY_LATER_METHODS,
   PayLaterKind,
   isPayLaterMethod,
