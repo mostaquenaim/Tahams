@@ -60,6 +60,9 @@ import { AuditService } from "src/Rbac/audit.service";
 import { AuditInterceptor } from "src/Rbac/audit.interceptor";
 import { StaffService } from "src/Rbac/staff.service";
 import { RbacController } from "src/Rbac/rbac.controller";
+import { SiteSettingEntity } from "src/Global/Entities/site-setting.entity";
+import { SiteSettingsController } from "../site-settings/site-settings.controller";
+import { SiteSettingsService } from "../site-settings/site-settings.service";
 import { PaymentMethodsController } from "../payment-methods/payment-methods.controller";
 import { PaymentMethodsService } from "../payment-methods/payment-methods.service";
 // dotenv.config();
@@ -113,6 +116,7 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
             RoleEntity,
             RolePermissionEntity,
             AuditLogEntity,
+            SiteSettingEntity,
             SizeEntity,
             SubCategoryEntity,
             SubSubCategoryEntity,
@@ -124,6 +128,7 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
     controllers: [
         AdminController,
         RbacController,
+        SiteSettingsController,
         PaymentMethodsController,
     ],
     providers: [
@@ -140,6 +145,7 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
         AuditService,
         // Global: records every staff write (see src/Rbac/audit.interceptor).
         { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
+        SiteSettingsService,
         PaymentMethodsService,
     ],
 })
