@@ -97,6 +97,8 @@ describe('route access policies', () => {
     ['GET /admin/site-settings/manage', P.SETTINGS_MANAGE],
     ['PUT /admin/site-settings/:key', P.SETTINGS_MANAGE],
     ['DELETE /admin/site-settings/:key', P.SETTINGS_MANAGE],
+    ['GET /admin/payment-methods', P.PAYMENT_METHODS_MANAGE],
+    ['PATCH /admin/payment-methods/:id', P.PAYMENT_METHODS_MANAGE],
   ])('%s requires %s', (key, perm) => {
     const r = byKey(key);
     expect(r.policy).toBe('permissions');
@@ -116,6 +118,8 @@ describe('route access policies', () => {
     'POST /admin/firebase-signin',
     'POST /customer/create',
     'GET /admin/site-settings',
+    'GET /admin/checkout/payment-methods',
+    'GET /admin/checkout/delivery-fees',
   ])('storefront / guest route %s stays public', (key) => {
     expect(byKey(key).policy).toBe('public');
   });
