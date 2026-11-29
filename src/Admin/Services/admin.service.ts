@@ -4738,40 +4738,6 @@ export class AdminService implements OnModuleInit {
     }
   }
 
-  // update discount
-  async updateDiscount(myDto: {
-    categoryIds: number[];
-    discountPercentage: number;
-  }) {
-    const { categoryIds, discountPercentage } = myDto;
-
-    const products = await this.productRepo
-      .createQueryBuilder('product')
-      .leftJoin('product.pscs', 'psc')
-      .leftJoin('psc.category', 'category')
-      .where('category.id IN (:...categoryIds)', { categoryIds })
-      .select('product.id')
-      .getMany();
-
-    const productIds = products.map((p) => p.id);
-
-    if (productIds.length === 0) {
-      return { message: 'No products found in the given categories.' };
-    }
-
-    const result = await this.productRepo
-      .createQueryBuilder()
-      .update()
-      .set({ discountPercentage })
-      .whereInIds(productIds)
-      .execute();
-
-    return {
-      message: 'Updated discount successfully',
-      updatedCount: result.affected,
-    };
-  }
-
   // create new arrivals
   async addNewArrivals(myDto) {
     try {

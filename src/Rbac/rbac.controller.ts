@@ -9,8 +9,8 @@ import {
   Post,
   Query,
   Req,
-  ValidationPipe,
 } from '@nestjs/common';
+import { StrictValidation } from 'src/Global/Pipes/strict-validation.pipe';
 import { RequireAnyPermission, RequirePermissions } from './access.decorators';
 import { P } from './permissions';
 import { StaffService } from './staff.service';
@@ -23,15 +23,6 @@ import {
   UpdateRoleDto,
   UpdateStaffDto,
 } from './rbac.dto';
-
-// Strict body validation for these routes only: unknown fields are an
-// error, not silently ignored (so `{"role":"admin"}`-style extras can't
-// sneak through).
-const Strict = new ValidationPipe({
-  whitelist: true,
-  forbidNonWhitelisted: true,
-  transform: true,
-});
 
 // Staff, role and audit-log management. Lives under /api/admin next to the
 // existing admin routes. Every write here is also recorded by the global
@@ -58,7 +49,7 @@ export class RbacController {
 
   @RequirePermissions(P.ROLES_MANAGE)
   @Post('roles')
-  async createRole(@Req() req, @Body(Strict) dto: CreateRoleDto) {
+  async createRole(@Req() req, @Body(StrictValidation) dto: CreateRoleDto) {
     return this.respond(req, await this.staff.createRole(req.staff, dto));
   }
 
@@ -67,7 +58,7 @@ export class RbacController {
   async updateRole(
     @Req() req,
     @Param('id', ParseIntPipe) id: number,
-    @Body(Strict) dto: UpdateRoleDto,
+    @Body(StrictValidation) dto: UpdateRoleDto,
   ) {
     return this.respond(req, await this.staff.updateRole(req.staff, id, dto));
   }
@@ -88,13 +79,13 @@ export class RbacController {
 
   @RequirePermissions(P.STAFF_MANAGE)
   @Post('staff/promote')
-  async promote(@Req() req, @Body(Strict) dto: PromoteStaffDto) {
+  async promote(@Req() req, @Body(StrictValidation) dto: PromoteStaffDto) {
     return this.respond(req, await this.staff.promote(req.staff, dto));
   }
 
   @RequirePermissions(P.STAFF_MANAGE)
   @Post('staff')
-  async create(@Req() req, @Body(Strict) dto: CreateStaffDto) {
+  async create(@Req() req, @Body(StrictValidation) dto: CreateStaffDto) {
     return this.respond(req, await this.staff.create(req.staff, dto));
   }
 
@@ -103,7 +94,7 @@ export class RbacController {
   async update(
     @Req() req,
     @Param('id', ParseIntPipe) id: number,
-    @Body(Strict) dto: UpdateStaffDto,
+    @Body(StrictValidation) dto: UpdateStaffDto,
   ) {
     return this.respond(req, await this.staff.update(req.staff, id, dto));
   }
@@ -119,7 +110,7 @@ export class RbacController {
   async resetPassword(
     @Req() req,
     @Param('id', ParseIntPipe) id: number,
-    @Body(Strict) dto: ResetStaffPasswordDto,
+    @Body(StrictValidation) dto: ResetStaffPasswordDto,
   ) {
     return this.respond(
       req,

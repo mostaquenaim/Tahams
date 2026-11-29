@@ -60,6 +60,8 @@ import { AuditService } from "src/Rbac/audit.service";
 import { AuditInterceptor } from "src/Rbac/audit.interceptor";
 import { StaffService } from "src/Rbac/staff.service";
 import { RbacController } from "src/Rbac/rbac.controller";
+import { DiscountController } from "../Controllers/discount.controller";
+import { ProductDiscountService } from "../Services/product-discount.service";
 import { SiteSettingEntity } from "src/Global/Entities/site-setting.entity";
 import { SiteSettingsController } from "../site-settings/site-settings.controller";
 import { SiteSettingsService } from "../site-settings/site-settings.service";
@@ -128,11 +130,13 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
     controllers: [
         AdminController,
         RbacController,
+        DiscountController,
         SiteSettingsController,
         PaymentMethodsController,
     ],
     providers: [
         AdminService,
+        ProductDiscountService,
         JwtStrategy,
         OrderAccessGuard,
         CartOwnerGuard,

@@ -1466,12 +1466,7 @@ export class AdminController {
     }
   }
 
-  // update discount
-  @RequirePermissions(P.PRICING_DISCOUNT)
-  @Put('update-discount')
-  updateDiscount(@Body() mydata) {
-    return this.adminService.updateDiscount(mydata);
-  }
+  // Bulk discount (PUT /admin/update-discount) lives in DiscountController.
 
   //add new arrivals
   @RequirePermissions(P.CONTENT_MANAGE)
