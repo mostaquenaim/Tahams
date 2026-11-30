@@ -221,7 +221,7 @@ beforeAll(async () => {
     );
     color[name] = { id: row.id, name, code };
   }
-  await q(`INSERT INTO "delivery-status" (id, name) VALUES (1, 'Pending')`);
+  await q(`INSERT INTO "delivery-status" (id, name) VALUES (1, 'Pending'), (7, 'Cancelled')`);
   await q(
     `INSERT INTO "payment-method" (id, name) VALUES (1, 'Cash on delivery'), (8, 'Pay at pickup')`,
   );
@@ -427,6 +427,71 @@ describe('real write paths keep the mirror exact', () => {
       }),
     ).rejects.toThrow(/only 2/i);
     await expectMirrorOk();
+  });
+
+  it('cancel, approved return and order delete put stock back, and the mirror follows', async () => {
+    const womenS = async () =>
+      (await variantsOf(p.id)).find(
+        (r) => r.categoryId === women && r.size === 'S',
+      ).stock;
+    const [{ productId: slug }] = await q(
+      `SELECT "productId" FROM product WHERE id = $1`,
+      [p.id],
+    );
+    const who = 'e2e-returns@test.local';
+    const place = async (qty: number) => {
+      const cart: any = await admin.createNewCart({
+        productId: slug,
+        category: women,
+        size: 'S',
+        Quantity: qty,
+        colorId: color.Blue.id,
+        customerEmail: who,
+      });
+      const order: any = await admin.createNewBuy({
+        carts: [cart.id],
+        fullName: 'E2E Returns',
+        phone_no: '01712345678',
+        address: 'Road 1',
+        region: 'Dhaka',
+        city: 'Dhaka - North',
+        isPickup: true,
+        pickupCenter: 'Showroom',
+        deliveryFee: 0,
+        paymentMethodId: 8,
+      });
+      return { cart, order };
+    };
+    const start = await womenS();
+    expect(start).toBe(2);
+
+    // whole order cancelled
+    const a = await place(2);
+    expect(await womenS()).toBe(0);
+    await admin.updateBuyingHistoryStatusByToken(a.order.trackingToken, {
+      dateKey: 'cancelDate',
+      statusName: 'Cancelled',
+      cancelDate: new Date().toISOString(),
+    });
+    await expectMirrorOk();
+    expect(await womenS()).toBe(2);
+
+    // one unit of a line returned (request approved)
+    const b = await place(2);
+    const { createdReturns } = await admin.confirmReturnOrCancellation(
+      [{ cartId: b.cart.id, quantity: 1 }],
+      'Too big',
+      b.order.trackingToken,
+      who,
+    );
+    await admin.updateApproveReq(createdReturns[0].id);
+    await expectMirrorOk();
+    expect(await womenS()).toBe(1);
+
+    // order deleted by admin: the rest comes back
+    await admin.deleteHistory(b.order.trackingToken);
+    await expectMirrorOk();
+    expect(await womenS()).toBe(2);
   });
 
   it('deleting the product still works and removes its variants', async () => {

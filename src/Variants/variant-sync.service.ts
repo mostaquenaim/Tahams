@@ -54,6 +54,22 @@ export class VariantSyncService implements OnApplicationBootstrap {
     }
   }
 
+  /** Mirror the products on one order (after a cancel/return/delete put stock back). Never throws. */
+  async syncProductsOfOrderSafely(historyId: number): Promise<void> {
+    if (!this.enabled) return;
+    try {
+      const rows: { id: number }[] = await this.ds.query(
+        'SELECT "id" FROM "cart" WHERE "historyId" = $1',
+        [Number(historyId)],
+      );
+      await this.syncProductsOfCartsSafely(rows.map((r) => Number(r.id)));
+    } catch (err) {
+      this.logger.error(
+        `Could not mirror products of order ${historyId}: ${(err as Error)?.message}`,
+      );
+    }
+  }
+
   /** Mirror the products behind these cart rows (after an order). Never throws. */
   async syncProductsOfCartsSafely(cartIds: number[]): Promise<void> {
     if (!this.enabled) return;
