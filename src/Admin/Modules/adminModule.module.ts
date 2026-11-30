@@ -59,6 +59,9 @@ import { AuditService } from "src/Rbac/audit.service";
 import { AuditInterceptor } from "src/Rbac/audit.interceptor";
 import { StaffService } from "src/Rbac/staff.service";
 import { RbacController } from "src/Rbac/rbac.controller";
+import { ProductColorEntity } from "src/Global/Entities/product-color.entity";
+import { ProductVariantEntity } from "src/Global/Entities/product-variant.entity";
+import { VariantSyncService } from "src/Variants/variant-sync.service";
 // dotenv.config();
 
 @Module({
@@ -105,6 +108,9 @@ import { RbacController } from "src/Rbac/rbac.controller";
             ProductPictureEntity,
             ProductEntity,
             ProductSizeCategoryEntity,
+            // Product variants, phase 1 (docs/PRODUCT_VARIANTS.md).
+            ProductColorEntity,
+            ProductVariantEntity,
             PartnerEntity,
             ReturnEntity,
             RoleEntity,
@@ -133,6 +139,8 @@ import { RbacController } from "src/Rbac/rbac.controller";
         { provide: APP_GUARD, useClass: AccessPolicyGuard },
         StaffService,
         AuditService,
+        // Mirrors stock rows into product_variant (shadow copy, nothing reads it yet).
+        VariantSyncService,
         // Global: records every staff write (see src/Rbac/audit.interceptor).
         { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
     ],

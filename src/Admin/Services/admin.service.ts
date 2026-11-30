@@ -72,6 +72,7 @@ import { CustomerActivityEntity } from 'src/Global/Entities/customer-activity.en
 import { expectedDeliveryFee } from '../delivery-fees';
 import { BUILT_IN_ROLES } from 'src/Rbac/permissions';
 import { RbacService } from 'src/Rbac/rbac.service';
+import { VariantSyncService } from 'src/Variants/variant-sync.service';
 
 const unlinkAsync = promisify(fs.unlink);
 
@@ -236,6 +237,9 @@ export class AdminService implements OnModuleInit {
     @InjectRepository(BlacklistToken)
     private blackListRepo: Repository<BlacklistToken>,
     private readonly rbac: RbacService,
+    // Product variants phase 1: keeps the shadow variant tables equal to
+    // product_size_category after every stock write. Its methods never throw.
+    private readonly variantSync: VariantSyncService,
   ) {}
 
   // The user object returned by every login endpoint (and stored by the
@@ -2358,6 +2362,7 @@ export class AdminService implements OnModuleInit {
     }
 
     await this.productSizeCategoryRepo.save(pscs);
+    await this.variantSync.syncProductSafely(productId);
     return { updated: pscs.length };
   }
 
@@ -2865,6 +2870,7 @@ export class AdminService implements OnModuleInit {
       }
     }
 
+    await this.variantSync.syncProductSafely(savedProduct.id);
     return savedProduct;
   }
 
@@ -3542,14 +3548,20 @@ export class AdminService implements OnModuleInit {
         : 'Order created.',
     };
 
-    return this.buyingHistoryRepo.manager.transaction(async (manager) => {
-      const newBuy = manager
-        .getRepository(this.buyingHistoryRepo.target)
-        .create(orderData);
-      const savedBuy: any = await manager.save(newBuy);
-      await this.createNewCartObject(savedBuy, cartIds, manager);
-      return savedBuy;
-    });
+    const savedBuy = await this.buyingHistoryRepo.manager.transaction(
+      async (manager) => {
+        const newBuy = manager
+          .getRepository(this.buyingHistoryRepo.target)
+          .create(orderData);
+        const saved: any = await manager.save(newBuy);
+        await this.createNewCartObject(saved, cartIds, manager);
+        return saved;
+      },
+    );
+    // After commit: mirror the stock just deducted. Never throws, so the
+    // order response is unaffected.
+    await this.variantSync.syncProductsOfCartsSafely(cartIds);
+    return savedBuy;
   }
 
   // send message to customer
@@ -4015,7 +4027,7 @@ export class AdminService implements OnModuleInit {
       }
     }
 
-
+    await this.variantSync.syncProductSafely(product.id);
     return product;
   }
 
