@@ -27,7 +27,9 @@
     "test:totals": "jest --config ./test/jest-totals-e2e.json --runInBand",
     "totals:check": "ts-node -r tsconfig-paths/register scripts/order-totals-check.ts",
     "stock:check": "ts-node -r tsconfig-paths/register scripts/stock-check.ts",
-    "stock:fix-labels": "ts-node -r tsconfig-paths/register scripts/stock-fix-labels.ts"
+    "stock:fix-labels": "ts-node -r tsconfig-paths/register scripts/stock-fix-labels.ts",
+    "test:variants": "jest --config ./test/jest-variants-e2e.json --runInBand",
+    "variants:check": "ts-node -r tsconfig-paths/register scripts/variants-check.ts"
   },
   "dependencies": {
     "@nestjs-modules/mailer": "^1.9.1",

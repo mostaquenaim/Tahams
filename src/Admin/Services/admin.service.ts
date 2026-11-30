@@ -97,6 +97,7 @@ import {
 } from '../order-totals';
 import { BUILT_IN_ROLES } from 'src/Rbac/permissions';
 import { RbacService } from 'src/Rbac/rbac.service';
+import { VariantSyncService } from 'src/Variants/variant-sync.service';
 
 const unlinkAsync = promisify(fs.unlink);
 
@@ -255,6 +256,9 @@ export class AdminService implements OnModuleInit {
     @InjectRepository(BlacklistToken)
     private blackListRepo: Repository<BlacklistToken>,
     private readonly rbac: RbacService,
+    // Product variants phase 1: keeps the shadow variant tables equal to
+    // product_size_category after every stock write. Its methods never throw.
+    private readonly variantSync: VariantSyncService,
   ) {}
 
   // The user object returned by every login endpoint (and stored by the
@@ -1111,7 +1115,7 @@ export class AdminService implements OnModuleInit {
   // was already cancelled/returned, in which case that already happened
   // (putBackStock never puts a unit back twice).
   async deleteHistory(id: string) {
-    return this.buyingHistoryRepo.manager.transaction(async (manager) => {
+    const deleted = await this.buyingHistoryRepo.manager.transaction(async (manager) => {
       const repo = manager.getRepository(this.buyingHistoryRepo.target);
       const historyEntry = await repo.findOneBy({ trackingToken: id });
 
@@ -1125,6 +1129,9 @@ export class AdminService implements OnModuleInit {
       await this.putBackWholeOrder(manager, historyEntry.id);
       return res;
     });
+    // After commit: mirror the stock just put back. Never throws.
+    await this.variantSync.syncProductsOfOrderSafely(deleted.id);
+    return deleted;
   }
 
   // delete carts
@@ -2395,6 +2402,7 @@ export class AdminService implements OnModuleInit {
     } else if (cameBackInStock(totalBefore, totalAfter)) {
       await this.productRepo.update(productId, { ifStock: true });
     }
+    await this.variantSync.syncProductSafely(productId);
     return { updated: pscs.length };
   }
 
@@ -2806,7 +2814,8 @@ export class AdminService implements OnModuleInit {
     if (!Number.isInteger(requestId)) {
       throw new NotFoundException('Request not found.');
     }
-    return this.returnRepo.manager.transaction(async (manager) => {
+    let restockedCartId: number | null = null;
+    const approved = await this.returnRepo.manager.transaction(async (manager) => {
       const returnRepo = manager.getRepository(this.returnRepo.target);
       // Lock the request, so two clicks at once can't both approve it.
       const [locked] = await manager.query(
@@ -2877,6 +2886,7 @@ export class AdminService implements OnModuleInit {
 
       const { amountRemoved } = await this.takeOffLine(manager, cart, units);
       await this.putBackStock(manager, [{ cartId, units }]);
+      restockedCartId = cartId;
       const deliveryFeeDropped = historyId
         ? await this.dropFeeIfNothingLeft(manager, historyId)
         : false;
@@ -2895,6 +2905,11 @@ export class AdminService implements OnModuleInit {
         deliveryFeeDropped,
       };
     });
+    // After commit: mirror the stock just put back. Never throws.
+    if (restockedCartId) {
+      await this.variantSync.syncProductsOfCartsSafely([restockedCartId]);
+    }
+    return approved;
   }
 
   // update product
@@ -3017,6 +3032,8 @@ export class AdminService implements OnModuleInit {
       savedProduct.ifStock = inStock;
     }
 
+    await this.variantSync.syncProductSafely(savedProduct.id);
+
     return savedProduct;
   }
 
@@ -3092,7 +3109,8 @@ export class AdminService implements OnModuleInit {
   // Cancelled and Returned are final: the stock has gone back, so the order
   // can't move on to another status (the admin timeline already blocks this).
   async updateBuyingHistoryStatusByToken(token: string, updates: any) {
-    return this.buyingHistoryRepo.manager.transaction(async (manager) => {
+    let restockedOrderId: number | null = null;
+    const updated = await this.buyingHistoryRepo.manager.transaction(async (manager) => {
       const repo = manager.getRepository(this.buyingHistoryRepo.target);
       const found = await repo.findOne({
         where: { trackingToken: token },
@@ -3129,6 +3147,7 @@ export class AdminService implements OnModuleInit {
         AdminService.isFinalStatusName(saved.deliveryStatus?.name)
       ) {
         await this.putBackWholeOrder(manager, saved.id);
+        restockedOrderId = saved.id;
         // putBackWholeOrder locked every line, so these updates are safe.
         await this.clearWholeOrder(manager, saved.id);
         const [fee] = await manager.query(
@@ -3143,6 +3162,11 @@ export class AdminService implements OnModuleInit {
       }
       return saved;
     });
+    // After commit: mirror the stock just put back. Never throws.
+    if (restockedOrderId) {
+      await this.variantSync.syncProductsOfOrderSafely(restockedOrderId);
+    }
+    return updated;
   }
 
   private async applyStatusUpdate(history, updates: any, repo) {
@@ -3805,14 +3829,20 @@ export class AdminService implements OnModuleInit {
         : 'Order created.',
     };
 
-    return this.buyingHistoryRepo.manager.transaction(async (manager) => {
-      const newBuy = manager
-        .getRepository(this.buyingHistoryRepo.target)
-        .create(orderData);
-      const savedBuy: any = await manager.save(newBuy);
-      await this.createNewCartObject(savedBuy, cartIds, manager);
-      return savedBuy;
-    });
+    const savedBuy = await this.buyingHistoryRepo.manager.transaction(
+      async (manager) => {
+        const newBuy = manager
+          .getRepository(this.buyingHistoryRepo.target)
+          .create(orderData);
+        const saved: any = await manager.save(newBuy);
+        await this.createNewCartObject(saved, cartIds, manager);
+        return saved;
+      },
+    );
+    // After commit: mirror the stock just deducted. Never throws, so the
+    // order response is unaffected.
+    await this.variantSync.syncProductsOfCartsSafely(cartIds);
+    return savedBuy;
   }
 
   // send message to customer
@@ -4648,7 +4678,7 @@ export class AdminService implements OnModuleInit {
       }
     }
 
-
+    await this.variantSync.syncProductSafely(product.id);
     return product;
   }
 

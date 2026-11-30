@@ -68,6 +68,9 @@ import { SiteSettingsController } from "../site-settings/site-settings.controlle
 import { SiteSettingsService } from "../site-settings/site-settings.service";
 import { PaymentMethodsController } from "../payment-methods/payment-methods.controller";
 import { PaymentMethodsService } from "../payment-methods/payment-methods.service";
+import { ProductColorEntity } from "src/Global/Entities/product-color.entity";
+import { ProductVariantEntity } from "src/Global/Entities/product-variant.entity";
+import { VariantSyncService } from "src/Variants/variant-sync.service";
 // dotenv.config();
 
 @Module({
@@ -113,6 +116,9 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
             ProductPictureEntity,
             ProductEntity,
             ProductSizeCategoryEntity,
+            // Product variants, phase 1 (docs/PRODUCT_VARIANTS.md).
+            ProductColorEntity,
+            ProductVariantEntity,
             PartnerEntity,
             ReturnEntity,
             RoleEntity,
@@ -148,6 +154,8 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
         { provide: APP_GUARD, useClass: AccessPolicyGuard },
         StaffService,
         AuditService,
+        // Mirrors stock rows into product_variant (shadow copy, nothing reads it yet).
+        VariantSyncService,
         // Global: records every staff write (see src/Rbac/audit.interceptor).
         { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
         PopUpsService,
