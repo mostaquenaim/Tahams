@@ -21,6 +21,13 @@
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:rbac": "jest --config ./test/jest-rbac-e2e.json --runInBand",
+    "test:pop-ups": "jest --config ./test/jest-pop-ups-e2e.json --runInBand",
+    "test:discount": "jest --config ./test/jest-discount-e2e.json --runInBand",
+    "test:stock": "jest --config ./test/jest-stock-e2e.json --runInBand",
+    "test:totals": "jest --config ./test/jest-totals-e2e.json --runInBand",
+    "totals:check": "ts-node -r tsconfig-paths/register scripts/order-totals-check.ts",
+    "stock:check": "ts-node -r tsconfig-paths/register scripts/stock-check.ts",
+    "stock:fix-labels": "ts-node -r tsconfig-paths/register scripts/stock-fix-labels.ts",
     "test:variants": "jest --config ./test/jest-variants-e2e.json --runInBand",
     "variants:check": "ts-node -r tsconfig-paths/register scripts/variants-check.ts"
   },

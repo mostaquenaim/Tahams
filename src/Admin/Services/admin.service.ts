@@ -12,7 +12,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ILike, In, Like } from 'typeorm';
+import { EntityManager, ILike, In, Like } from 'typeorm';
 import { AdminForm } from '../DTOs/adminform.dto';
 import {
   Brackets,
@@ -53,8 +53,6 @@ import { MessageEntity } from 'src/Global/Entities/messages.entity';
 import { UnreadMessageEntity } from 'src/Global/Entities/unreadMessage.entity';
 import { NewArrivalEntity } from 'src/Global/Entities/new-arrival.entity';
 import { HomeSectionEntity } from 'src/Global/Entities/home-section.entity';
-import { PopUpEntity } from 'src/Global/Entities/pop-up.entity';
-import { ActivePopUpEntity } from 'src/Global/Entities/active-pop-up.entity';
 import { JwtService } from '@nestjs/jwt';
 import { BlacklistToken } from 'src/Global/Entities/blacklist-token.entity';
 import { RoleEntity } from 'src/Global/Entities/roles.entity';
@@ -70,6 +68,33 @@ import { CourierInfo } from 'src/Global/Entities/courier-info.entity';
 import { ActivityEntity } from 'src/Global/Entities/activity.entity';
 import { CustomerActivityEntity } from 'src/Global/Entities/customer-activity.entity';
 import { expectedDeliveryFee } from '../delivery-fees';
+import {
+  cameBackInStock,
+  inStockAfterEdit,
+  isValidLineQuantity,
+  lineLabel,
+  linesPerProduct,
+  MAX_LINE_QUANTITY,
+  tooManyMessage,
+  uniqueSortedIds,
+  unitsToPutBack,
+  noLongerAvailableMessage,
+  normalizeSizeName,
+  notEnoughStockMessage,
+  totalPerStockRow,
+} from '../stock';
+import {
+  PAY_LATER_METHODS,
+  PayLaterKind,
+  isPayLaterMethod,
+} from '../payment-methods/payment-method-rules';
+import {
+  hasShipped,
+  lineTotalFor,
+  LinePricing,
+  snapshotForOldLine,
+  unitPriceOf,
+} from '../order-totals';
 import { BUILT_IN_ROLES } from 'src/Rbac/permissions';
 import { RbacService } from 'src/Rbac/rbac.service';
 import { VariantSyncService } from 'src/Variants/variant-sync.service';
@@ -129,9 +154,6 @@ export class AdminService implements OnModuleInit {
 
     @InjectRepository(UserEntity)
     private userRepo: Repository<UserEntity>,
-
-    @InjectRepository(ActivePopUpEntity)
-    private activePopRepo: Repository<ActivePopUpEntity>,
 
     @InjectRepository(ActivityEntity)
     private activityRepo: Repository<ActivityEntity>,
@@ -204,9 +226,6 @@ export class AdminService implements OnModuleInit {
     @InjectRepository(HomeSectionEntity)
     private homeSectionRepo: Repository<HomeSectionEntity>,
 
-    @InjectRepository(PopUpEntity)
-    private popUpRepo: Repository<PopUpEntity>,
-
     @InjectRepository(ViewProductEntity)
     private viewRepo: Repository<ViewProductEntity>,
 
@@ -270,13 +289,29 @@ export class AdminService implements OnModuleInit {
     }
     const history = cart[0].history;
 
-    const paymentMethod = await this.getPaymentMethodById(myDto.paymentMethod);
-    history.paymentMethod = paymentMethod;
+    // multipart form fields arrive as strings
+    const methodId = Number(myDto.paymentMethod);
+    const paymentMethod = Number.isInteger(methodId) && methodId > 0
+      ? await this.getPaymentMethodById(methodId)
+      : null;
+
+    if (!paymentMethod) {
+      throw new BadRequestException('Unknown payment method.');
+    }
 
     // Mark the payment as done unless it's 'Cash on Delivery' or 'Pick-Up Point'
-    if (myDto.paymentMethod == '1' || myDto.paymentMethod == '8') {
+    if (this.isPayLaterMethod(paymentMethod)) {
+      history.paymentMethod = paymentMethod;
       history.PaymentDetails = paymentMethod.name;
     } else {
+      // Only methods the storefront offers for paying online - never one
+      // an admin has switched off (it may be an old account number).
+      if (!paymentMethod.isActive || !paymentMethod.payOnline) {
+        throw new BadRequestException(
+          'This payment method is not available. Please choose another one.',
+        );
+      }
+      history.paymentMethod = paymentMethod;
       history.PaymentDone = true;
       history.screenshot = myDto.screenshot;
       history.PaymentDetails = `
@@ -1076,21 +1111,24 @@ export class AdminService implements OnModuleInit {
   }
 
   // delete a history
+  // Deleting an order hides it (isDraft) and puts its stock back - unless it
+  // was already cancelled/returned, in which case that already happened
+  // (putBackStock never puts a unit back twice).
   async deleteHistory(id: string) {
-    // Find the cart entry by unique ID
-    const historyEntry = await this.buyingHistoryRepo.findOneBy({
-      trackingToken: id,
+    return this.buyingHistoryRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(this.buyingHistoryRepo.target);
+      const historyEntry = await repo.findOneBy({ trackingToken: id });
+
+      if (!historyEntry) {
+        throw new NotFoundException(`History with ID ${id} not found.`);
+      }
+
+      // Delete the cart entry / make draft
+      historyEntry.isDraft = true;
+      const res = await repo.save(historyEntry);
+      await this.putBackWholeOrder(manager, historyEntry.id);
+      return res;
     });
-
-
-    if (!historyEntry) {
-      throw new NotFoundException(`History with ID ${id} not found.`);
-    }
-
-    // Delete the cart entry / make draft
-    historyEntry.isDraft = true;
-    const res = await this.buyingHistoryRepo.save(historyEntry);
-    return res;
   }
 
   // delete carts
@@ -2190,24 +2228,6 @@ export class AdminService implements OnModuleInit {
     return this.manageHomeSections();
   }
 
-  // view active pop up
-  async viewActivePopUp() {
-    const activePop = await this.activePopRepo.find({
-      take: 1,
-      relations: ['popup'],
-    });
-
-    return activePop.length > 0 && activePop[0]?.popup;
-  }
-
-  // view all pop up
-  async viewAllPopUp() {
-    const options: FindManyOptions<PopUpEntity> = {};
-
-    const popUps = await this.popUpRepo.find(options);
-    return popUps;
-  }
-
   // view genders
   async viewGenders() {
     const options: FindManyOptions<GenderEntity> = {};
@@ -2356,12 +2376,29 @@ export class AdminService implements OnModuleInit {
       );
     }
 
+    const manager = this.productSizeCategoryRepo.manager;
+    const totalBefore = await this.stockTotal(manager, productId);
+
+    // Relative, in one statement per row: an order placed at the same
+    // moment isn't overwritten (this used to read, add, then save the
+    // absolute number).
     for (const psc of pscs) {
-      const delta = Number(stockChanges[psc.id]) || 0;
-      psc.quantity = Math.max(0, psc.quantity + delta);
+      const delta = Math.trunc(Number(stockChanges[psc.id]) || 0);
+      if (delta === 0) continue;
+      await manager.query(
+        `UPDATE product_size_category SET quantity = GREATEST(0, quantity + $1) WHERE id = $2`,
+        [delta, psc.id],
+      );
     }
 
-    await this.productSizeCategoryRepo.save(pscs);
+    // "In stock" label: off when nothing is left, back on when a sold-out
+    // product gets stock again (see cameBackInStock).
+    const totalAfter = await this.stockTotal(manager, productId);
+    if (totalAfter <= 0) {
+      await this.productRepo.update(productId, { ifStock: false });
+    } else if (cameBackInStock(totalBefore, totalAfter)) {
+      await this.productRepo.update(productId, { ifStock: true });
+    }
     await this.variantSync.syncProductSafely(productId);
     return { updated: pscs.length };
   }
@@ -2434,6 +2471,24 @@ export class AdminService implements OnModuleInit {
   // get Product by id
   async getPaymentMethodById(id) {
     return await this.paymentMethodRepo.findOneBy({ id });
+  }
+
+  // Cash on delivery and pay-at-pickup are ids 1 and 8 in production, but
+  // ids depend on insert order (the dev seed puts Cash on Delivery at 4), and
+  // a missing row silently saved orders with no payment method, which
+  // crashed the order page. Use the id when that row exists, else match by
+  // name. (Patterns live in payment-methods/payment-method-rules.ts.)
+  async getPayLaterMethod(kind: PayLaterKind) {
+    const { id, name } = PAY_LATER_METHODS[kind];
+    const byId = await this.getPaymentMethodById(id);
+    if (byId) return byId;
+    const all = await this.paymentMethodRepo.find();
+    return all.find((method) => name.test(method.name || '')) || null;
+  }
+
+  // True for cash on delivery / pay at pickup: the money hasn't been taken yet.
+  isPayLaterMethod(method) {
+    return isPayLaterMethod(method);
   }
 
   // get color by id
@@ -2600,37 +2655,6 @@ export class AdminService implements OnModuleInit {
     };
   }
 
-  // update category by id
-  async updateActivePop(id: number) {
-    // 1. Find the popup you want to make active
-    const popup = await this.popUpRepo.findOneBy({ id });
-    if (!popup) {
-      throw new NotFoundException(`Popup with ID ${id} not found.`);
-    }
-
-    popup.isActive = true;
-    await this.popUpRepo.save(popup);
-
-    // 2. Get the current active popup (first record)
-    const [activePop] = await this.activePopRepo.find({
-      take: 1,
-      relations: ['popup'], // This ensures the related PopUpEntity is loaded
-    });
-
-    if (!activePop) {
-      // If no active popup exists, create one
-      const newActivePop = this.activePopRepo.create({ popup });
-      return await this.activePopRepo.save(newActivePop);
-    }
-
-    activePop.popup.isActive = false;
-    await this.popUpRepo.save(activePop.popup);
-
-    // 3. Update the relationship (not the properties)
-    activePop.popup = popup;
-    return await this.activePopRepo.save(activePop);
-  }
-
   // update sub sub category by id
   async updateSubSubCategory(id: number, filename: string) {
     const res = await this.subSubCategoryRepo.update(id, { filename });
@@ -2688,8 +2712,30 @@ export class AdminService implements OnModuleInit {
       throw new NotFoundException(`Buying history not found.`);
     }
 
-    // Update any column in the buying history
-    Object.assign(history, updates);
+    // Any other column (the order list uses this for the "checked" tick).
+    // Not these: cancel/return go through the status timeline, which puts
+    // stock back and lowers the totals, and the fee/identity must not be
+    // set by hand here.
+    const columnUpdates = { ...(updates || {}) };
+    for (const key of [
+      'id',
+      'trackingToken',
+      'carts',
+      'deliveryStatus',
+      'cancelDate',
+      'returnDate',
+      'deliveryFee',
+      'orderedDeliveryFee',
+      'isDraft',
+    ]) {
+      if (key in columnUpdates) {
+        throw new HttpException(
+          `"${key}" can't be changed here.`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+    }
+    Object.assign(history, columnUpdates);
 
     const result = await this.buyingHistoryRepo.save(history);
     return result;
@@ -2747,29 +2793,113 @@ export class AdminService implements OnModuleInit {
   }
 
   // approve req
+  // Approving a cancel/return request takes the requested units off the
+  // order line, lowers the line's total to match, and puts the units back
+  // in stock.
+  //   - once only: approving the same request again is refused (it used to
+  //     take another unit off every time)
+  //   - the units the customer asked for, not always 1, capped at what is
+  //     still on the line
+  //   - not on an order that is already cancelled/returned: that whole order
+  //     is already at 0 and back in stock
+  //   - everything on the order gone before it shipped: the delivery fee
+  //     goes too (see dropFeeIfNothingLeft)
+  // Locks: request, then order, then line - a status change locks the order
+  // before its lines too, so the two can't deadlock.
   async updateApproveReq(id: number) {
-    // Find the entity by id
-    const entity = await this.returnRepo.findOne({
-      where: { id },
-      relations: ['cart'],
-    });
-
-
-    if (!entity) {
-      throw new Error(`Entity with id ${id} not found`);
+    const requestId = Number(id);
+    if (!Number.isInteger(requestId)) {
+      throw new NotFoundException('Request not found.');
     }
+    return this.returnRepo.manager.transaction(async (manager) => {
+      const returnRepo = manager.getRepository(this.returnRepo.target);
+      // Lock the request, so two clicks at once can't both approve it.
+      const [locked] = await manager.query(
+        `SELECT id, "cartId", "isApproved" FROM "returnORcancel" WHERE id = $1 FOR UPDATE`,
+        [requestId],
+      );
+      if (!locked || !locked.cartId) {
+        throw new NotFoundException('Request not found.');
+      }
+      if (locked.isApproved) {
+        throw new HttpException(
+          'This request is already approved.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      const entity = await returnRepo.findOne({ where: { id: requestId } });
+      const cartId = Number(locked.cartId);
 
-    entity.cart.Quantity > 0 && entity.cart.Quantity--;
+      // An order line's order never changes, so this unlocked read is safe.
+      const [line] = await manager.query(
+        `SELECT "historyId" FROM cart WHERE id = $1`,
+        [cartId],
+      );
+      const historyId = line?.historyId ? Number(line.historyId) : null;
+      if (historyId) {
+        await manager.query(
+          `SELECT id FROM "buying-history" WHERE id = $1 FOR UPDATE`,
+          [historyId],
+        );
+        const [order] = await manager.query(
+          `SELECT h."cancelDate", h."returnDate", d.name AS "statusName"
+             FROM "buying-history" h
+             LEFT JOIN "delivery-status" d ON d.id = h."deliveryStatusId"
+            WHERE h.id = $1`,
+          [historyId],
+        );
+        if (
+          order &&
+          (order.cancelDate ||
+            order.returnDate ||
+            AdminService.isFinalStatusName(order.statusName))
+        ) {
+          throw new HttpException(
+            'This order is already cancelled or returned, so there is nothing left to take off.',
+            HttpStatus.CONFLICT,
+          );
+        }
+      }
 
-    // Update the isApproved field to true
-    entity.isApproved = true;
+      const cartRepo = manager.getRepository(this.cartRepo.target);
+      await manager.query(`SELECT id FROM cart WHERE id = $1 FOR UPDATE`, [
+        cartId,
+      ]);
+      const cart = await cartRepo.findOne({ where: { id: cartId } });
+      if (!cart) {
+        throw new NotFoundException('Request not found.');
+      }
+      const units = Math.min(
+        Math.max(0, Math.floor(Number(entity.quantity) || 0)),
+        Number(cart.Quantity) || 0,
+      );
+      if (units < 1) {
+        throw new HttpException(
+          'Nothing left on this order line to cancel or return.',
+          HttpStatus.CONFLICT,
+        );
+      }
 
-    await this.cartRepo.save(entity.cart);
-    // Save the updated entity back to the database
-    const res = await this.returnRepo.save(entity);
+      const { amountRemoved } = await this.takeOffLine(manager, cart, units);
+      await this.putBackStock(manager, [{ cartId, units }]);
+      const deliveryFeeDropped = historyId
+        ? await this.dropFeeIfNothingLeft(manager, historyId)
+        : false;
 
-
-    return res;
+      await returnRepo.update(requestId, {
+        isApproved: true,
+        unitsRemoved: units,
+        amountRemoved,
+      });
+      const saved = await returnRepo.findOne({ where: { id: requestId } });
+      return {
+        ...saved,
+        // false: an older line the old approval code had already changed, so
+        // its total could not be worked out and was left as it was.
+        totalUpdated: amountRemoved !== null,
+        deliveryFeeDropped,
+      };
+    });
   }
 
   // update product
@@ -2794,6 +2924,13 @@ export class AdminService implements OnModuleInit {
     updateProductDto.ifStock == 'true'
       ? (updateProductDto.ifStock = true)
       : (updateProductDto.ifStock = false);
+    // For the "In stock" label once the new stock rows are saved (below).
+    const ticked = updateProductDto.ifStock;
+    const wasInStock = !!productObj.ifStock;
+    const totalBefore = await this.stockTotal(
+      this.productSizeCategoryRepo.manager,
+      productObj.id,
+    );
 
     Object.assign(productObj, updateProductDto);
 
@@ -2870,7 +3007,23 @@ export class AdminService implements OnModuleInit {
       }
     }
 
+    // "In stock" label: never on with 0 stock (see inStockAfterEdit).
+    const inStock = inStockAfterEdit({
+      ticked,
+      wasInStock,
+      totalBefore,
+      totalAfter: await this.stockTotal(
+        this.productSizeCategoryRepo.manager,
+        productObj.id,
+      ),
+    });
+    if (inStock !== savedProduct.ifStock) {
+      await this.productRepo.update(productObj.id, { ifStock: inStock });
+      savedProduct.ifStock = inStock;
+    }
+
     await this.variantSync.syncProductSafely(savedProduct.id);
+
     return savedProduct;
   }
 
@@ -2932,15 +3085,74 @@ export class AdminService implements OnModuleInit {
   // Admin-only. Access is enforced by the route's JWT + admin guard - this
   // used to trust a bare ?email= query param on an unguarded route, so
   // anyone who knew an admin's email could change any order's status.
-  async updateBuyingHistoryStatusByToken(token: string, updates: any) {
-    const history = await this.buyingHistoryRepo.findOne({
-      where: { trackingToken: token },
-      relations: ['deliveryStatus'],
-    });
+  private static isFinalStatusName(name?: string) {
+    const n = String(name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ');
+    return ['cancelled', 'canceled', 'returned', 'product returned'].includes(
+      n,
+    );
+  }
 
-    if (!history) {
-      throw new NotFoundException(`Buying history not found.`);
-    }
+  // Cancelled and Returned are final: the stock has gone back, so the order
+  // can't move on to another status (the admin timeline already blocks this).
+  async updateBuyingHistoryStatusByToken(token: string, updates: any) {
+    return this.buyingHistoryRepo.manager.transaction(async (manager) => {
+      const repo = manager.getRepository(this.buyingHistoryRepo.target);
+      const found = await repo.findOne({
+        where: { trackingToken: token },
+        select: { id: true },
+      });
+      if (!found) {
+        throw new NotFoundException(`Buying history not found.`);
+      }
+      // Lock the order, so two status changes at once run one after another.
+      await manager.query(
+        `SELECT id FROM "buying-history" WHERE id = $1 FOR UPDATE`,
+        [found.id],
+      );
+      const history = await repo.findOne({
+        where: { id: found.id },
+        relations: ['deliveryStatus'],
+      });
+
+      if (
+        history.cancelDate ||
+        history.returnDate ||
+        AdminService.isFinalStatusName(history.deliveryStatus?.name)
+      ) {
+        throw new HttpException(
+          'This order is already cancelled or returned, so its status cannot change.',
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      const saved = await this.applyStatusUpdate(history, updates, repo);
+      if (
+        saved.cancelDate ||
+        saved.returnDate ||
+        AdminService.isFinalStatusName(saved.deliveryStatus?.name)
+      ) {
+        await this.putBackWholeOrder(manager, saved.id);
+        // putBackWholeOrder locked every line, so these updates are safe.
+        await this.clearWholeOrder(manager, saved.id);
+        const [fee] = await manager.query(
+          `SELECT "deliveryFee", "orderedDeliveryFee" FROM "buying-history" WHERE id = $1`,
+          [saved.id],
+        );
+        saved.deliveryFee = Number(fee?.deliveryFee) || 0;
+        saved.orderedDeliveryFee =
+          fee?.orderedDeliveryFee === null || fee?.orderedDeliveryFee === undefined
+            ? null
+            : Number(fee.orderedDeliveryFee);
+      }
+      return saved;
+    });
+  }
+
+  private async applyStatusUpdate(history, updates: any, repo) {
 
     // Resolve the status the caller actually asked for, by name.
     //
@@ -2976,10 +3188,13 @@ export class AdminService implements OnModuleInit {
     const columnUpdates = { ...updates };
     delete columnUpdates.dateKey;
     delete columnUpdates.statusName;
+    // Not the order's identity or its lines.
+    delete columnUpdates.id;
+    delete columnUpdates.trackingToken;
+    delete columnUpdates.carts;
     Object.assign(history, columnUpdates);
 
-    const result = await this.buyingHistoryRepo.save(history);
-    return result;
+    return repo.save(history);
   }
 
   // delete product by id
@@ -3143,9 +3358,21 @@ export class AdminService implements OnModuleInit {
     return this.categoryRepo.save(savedCategory);
   }
 
-  // create new category
+  // create new payment method. Only the name is taken from the request; the
+  // checkout details (instructions, number, online or not) are set on the
+  // Payment methods page, so a new method starts hidden from online payment.
+  // configuredAt is set now so the one-time startup fill of the old
+  // hard-coded details never applies to it (a new "bKash Personal" must not
+  // inherit the merchant number).
   async createPaymentMethod(myDto) {
-    const newPaymentMethod = this.paymentMethodRepo.create({ ...myDto });
+    const name = typeof myDto?.name === 'string' ? myDto.name.trim() : '';
+    if (!name || name.length > 60) {
+      throw new BadRequestException('Payment method name must be 1-60 characters.');
+    }
+    const newPaymentMethod = this.paymentMethodRepo.create({
+      name,
+      configuredAt: new Date(),
+    });
     return this.paymentMethodRepo.save(newPaymentMethod);
   }
 
@@ -3252,24 +3479,56 @@ export class AdminService implements OnModuleInit {
       ? [{ customer: { email }, history: { trackingToken: token } }]
       : [{ history: { trackingToken: token, phone_no: phone } }];
 
+    // Check every line first, so a bad one saves none of them.
+    const toSave: { cart: CartsEntity; qty: number }[] = [];
+    for (const product of Array.isArray(selectedProducts)
+      ? selectedProducts
+      : []) {
+      const cart = await this.cartRepo.findOne({
+        where: ownerWhere.map((w) => ({ id: product?.cartId, ...w })),
+        relations: { history: { deliveryStatus: true } },
+      });
+      if (!cart) continue;
+      const h = cart.history;
+      if (
+        h &&
+        (h.cancelDate ||
+          h.returnDate ||
+          AdminService.isFinalStatusName(h.deliveryStatus?.name))
+      ) {
+        throw new HttpException(
+          'This order is already cancelled or returned.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      if (!(Number(cart.Quantity) > 0)) {
+        throw new HttpException(
+          `"${cart.ProductName}" has already been cancelled or returned.`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      // Approving puts these units back in stock, so they must be a whole
+      // number between 1 and what is on the line (the page's max= is only
+      // a hint).
+      const qty = Number(product.quantity);
+      if (!Number.isInteger(qty) || qty < 1 || qty > cart.Quantity) {
+        throw new HttpException(
+          `Please choose between 1 and ${cart.Quantity} of "${cart.ProductName}".`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      toSave.push({ cart, qty });
+    }
+
     const createdReturns = [];
 
-    for (const product of selectedProducts) {
-      const cart = await this.cartRepo.findOne({
-        where: ownerWhere.map((w) => ({ id: product.cartId, ...w })),
-      });
-
-      if (cart) {
-        const returnEntity = new ReturnEntity();
-        returnEntity.cart = cart;
-        returnEntity.reason = reason;
-        returnEntity.quantity = product.quantity;
-        returnEntity.isApproved = false; // Default to false, can update after approval logic
-        // Add additional fields if necessary
-
-        const savedReturn = await this.returnRepo.save(returnEntity);
-        createdReturns.push(savedReturn);
-      }
+    for (const { cart, qty } of toSave) {
+      const returnEntity = new ReturnEntity();
+      returnEntity.cart = cart;
+      returnEntity.reason = reason;
+      returnEntity.quantity = qty;
+      returnEntity.isApproved = false; // set when an admin approves it
+      createdReturns.push(await this.returnRepo.save(returnEntity));
     }
 
     return {
@@ -3386,6 +3645,10 @@ export class AdminService implements OnModuleInit {
       created_at: cart.created_at,
       isBought: cart.isBought,
       totalPrice: cart.totalPrice,
+      // As ordered (Quantity/totalPrice drop when items are cancelled or
+      // returned). Null on lines ordered before these were saved.
+      orderedQuantity: cart.orderedQuantity,
+      orderedTotalPrice: cart.orderedTotalPrice,
       category: cart.category,
       product: cart.product,
       coupon: cart.coupon,
@@ -3406,6 +3669,7 @@ export class AdminService implements OnModuleInit {
         city: cart.history.city,
         phone_no: cart.history.phone_no,
         deliveryFee: cart.history.deliveryFee,
+        orderedDeliveryFee: cart.history.orderedDeliveryFee,
         BuyingDate: cart.history.BuyingDate,
         receivedDate: cart.history.receivedDate,
         processedDate: cart.history.processedDate,
@@ -3539,8 +3803,8 @@ export class AdminService implements OnModuleInit {
       deliveryStatus: await this.getDeliveryStatusById(1),
       // Checkout only ever records cash on delivery (1) or pay at pickup (8)
       // up front; online payment is recorded later through add-payment.
-      paymentMethod: await this.getPaymentMethodById(
-        Number(myDto?.paymentMethodId) === 8 ? 8 : 1,
+      paymentMethod: await this.getPayLaterMethod(
+        Number(myDto?.paymentMethodId) === 8 ? 'pickup' : 'cod',
       ),
       trackingToken: uuidv4(),
       adminNote: customerNote
@@ -3569,9 +3833,9 @@ export class AdminService implements OnModuleInit {
     myDto.deliveryStatus = await this.getDeliveryStatusById(
       myDto?.deliveryStatusId || 1,
     );
-    myDto.paymentMethod = await this.getPaymentMethodById(
-      myDto?.paymentMethodId || 1,
-    );
+    myDto.paymentMethod = myDto?.paymentMethodId
+      ? await this.getPaymentMethodById(myDto.paymentMethodId)
+      : await this.getPayLaterMethod('cod');
     myDto.trackingToken = uuidv4();
     const newBuy = this.buyingHistoryRepo.create({ ...myDto });
 
@@ -3712,18 +3976,307 @@ export class AdminService implements OnModuleInit {
     }
   }
 
+  // The stock row (product_size_category) a cart line sells from.
+  //
+  // Explicit IS NULL matching: TypeORM silently DROPS null/undefined
+  // conditions, so the old `getSizeByName(cart.size)` returned the first size
+  // in the table ("S") for a line with no size, and `category: cart.category`
+  // matched any category when the line had none.
+  //   - no size on the line    -> the row whose size IS NULL (product has no sizes)
+  //   - no category on the line -> any category, as before (kept lenient on
+  //     purpose: the storefront always sends one; see scripts/stock-check.ts)
+  // Duplicate rows for one key: the lowest id, so the choice is stable.
+  private async findStockRow(
+    manager: EntityManager,
+    productId: number,
+    categoryId: number | null | undefined,
+    sizeName: unknown,
+  ): Promise<ProductSizeCategoryEntity | null> {
+    const name = normalizeSizeName(sizeName);
+    const qb = manager
+      .getRepository(ProductSizeCategoryEntity)
+      .createQueryBuilder('psc')
+      .leftJoin('psc.size', 'size')
+      .where('"psc"."productId" = :productId', { productId });
+    if (categoryId != null) {
+      qb.andWhere('"psc"."categoryId" = :categoryId', { categoryId });
+    }
+    if (name === null) qb.andWhere('"psc"."sizeId" IS NULL');
+    else qb.andWhere('size.name = :name', { name });
+    return qb.orderBy('psc.id', 'ASC').getOne();
+  }
+
+  private async stockTotal(
+    manager: EntityManager,
+    productId: number,
+  ): Promise<number> {
+    const [r] = await manager.query(
+      `SELECT COALESCE(SUM(quantity), 0)::int AS n FROM product_size_category WHERE "productId" = $1`,
+      [productId],
+    );
+    return Number(r?.n) || 0;
+  }
+
+  // Puts order lines' units back in stock (cancel, return, order deleted,
+  // approved return request). Call inside a transaction.
+  //
+  //   - Exactly once: each line records what it took (stockTakenQuantity)
+  //     and what was already put back (restockedQuantity); the line rows
+  //     are locked first, so two admins clicking at once can't double it.
+  //   - Lines ordered before stockTakenQuantity existed are skipped: the old
+  //     checkout sometimes sold without taking stock.
+  //   - The stock row is looked up again by product + category + size,
+  //     because editing a product deletes and recreates its stock rows. If
+  //     that size no longer exists, nothing is put back for it.
+  //   - Lock order matches checkout (lines, then stock rows lowest id first,
+  //     then products lowest id first), so this can't deadlock with it.
+  //   - "In stock" comes back on for a product that had sold out.
+  //
+  // Returns the units put back per cart id.
+  private async putBackStock(
+    manager: EntityManager,
+    wanted: { cartId: number; units: number | 'all' }[],
+  ): Promise<Map<number, number>> {
+    const putBack = new Map<number, number>();
+    const ids = uniqueSortedIds(wanted.map((w) => w.cartId));
+    if (ids.length === 0) return putBack;
+
+    await manager.query(
+      `SELECT id FROM cart WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`,
+      [ids],
+    );
+    const carts = await manager.getRepository(CartsEntity).find({
+      where: { id: In(ids) },
+      relations: ['product', 'category'],
+      order: { id: 'ASC' },
+    });
+
+    const plan: {
+      cartId: number;
+      productId: number;
+      stockRowId: number;
+      quantity: number;
+      label: string;
+    }[] = [];
+    for (const cart of carts) {
+      const w = wanted.find((x) => Number(x.cartId) === cart.id);
+      const n = unitsToPutBack(
+        cart.stockTakenQuantity,
+        cart.restockedQuantity,
+        w?.units ?? 0,
+      );
+      if (n <= 0 || !cart.product) continue;
+      const row = await this.findStockRow(
+        manager,
+        cart.product.id,
+        cart.category?.id,
+        cart.size,
+      );
+      if (!row) {
+        console.warn(
+          `Stock not put back for cart ${cart.id}: product ${cart.product.id} no longer has this size/category.`,
+        );
+        continue;
+      }
+      plan.push({
+        cartId: cart.id,
+        productId: cart.product.id,
+        stockRowId: row.id,
+        quantity: n,
+        label: '',
+      });
+    }
+    if (plan.length === 0) return putBack;
+
+    const productIds = uniqueSortedIds(plan.map((p) => p.productId));
+    const before = new Map<number, number>();
+    for (const id of productIds)
+      before.set(id, await this.stockTotal(manager, id));
+
+    for (const row of totalPerStockRow(plan)) {
+      await manager.query(
+        `UPDATE product_size_category SET quantity = quantity + $1 WHERE id = $2`,
+        [row.quantity, row.stockRowId],
+      );
+    }
+    for (const p of plan) {
+      await manager.query(
+        `UPDATE cart SET "restockedQuantity" = "restockedQuantity" + $1 WHERE id = $2`,
+        [p.quantity, p.cartId],
+      );
+      putBack.set(p.cartId, p.quantity);
+    }
+    for (const id of productIds) {
+      if (cameBackInStock(before.get(id), await this.stockTotal(manager, id))) {
+        await manager.query(
+          `UPDATE product SET "ifStock" = true WHERE id = $1`,
+          [id],
+        );
+      }
+    }
+    return putBack;
+  }
+
+  // Every line of an order, all units still out.
+  private async putBackWholeOrder(manager: EntityManager, historyId: number) {
+    const lines = await manager.query(
+      `SELECT id FROM cart WHERE "historyId" = $1`,
+      [historyId],
+    );
+    return this.putBackStock(
+      manager,
+      lines.map((l) => ({ cartId: Number(l.id), units: 'all' as const })),
+    );
+  }
+
+  // ---- order totals after cancel/return (rules in order-totals.ts) -------
+  // All of these run inside a transaction with the line(s) already locked.
+
+  // Requests on a line approved by the old code, which took units off
+  // without recording how many.
+  private async oldApprovalsOn(manager: EntityManager, cartId: number) {
+    const [r] = await manager.query(
+      `SELECT count(*)::int AS n FROM "returnORcancel"
+        WHERE "cartId" = $1 AND "isApproved" AND "unitsRemoved" IS NULL`,
+      [cartId],
+    );
+    return Number(r?.n) || 0;
+  }
+
+  // The line as ordered. For a line ordered before that was saved at
+  // checkout it is worked out from the line now and saved; null when it
+  // can't be known (see snapshotForOldLine).
+  private async pricingOf(
+    manager: EntityManager,
+    cart: CartsEntity,
+  ): Promise<LinePricing | null> {
+    if (
+      cart.orderedQuantity !== null &&
+      cart.orderedQuantity !== undefined &&
+      cart.orderedTotalPrice !== null &&
+      cart.orderedTotalPrice !== undefined
+    ) {
+      return {
+        orderedQuantity: cart.orderedQuantity,
+        orderedTotalPrice: cart.orderedTotalPrice,
+        unitPrice: cart.unitPrice ?? null,
+      };
+    }
+    const snap = snapshotForOldLine(
+      cart,
+      await this.oldApprovalsOn(manager, cart.id),
+    );
+    if (!snap) return null;
+    await manager.query(
+      `UPDATE cart SET "orderedQuantity" = $1, "orderedTotalPrice" = $2
+        WHERE id = $3 AND "orderedQuantity" IS NULL`,
+      [snap.orderedQuantity, snap.orderedTotalPrice, cart.id],
+    );
+    return snap;
+  }
+
+  // Takes `units` off an order line and lowers its total to match.
+  // amountRemoved is null when the total couldn't be worked out (an older
+  // line the old approval code had already changed); then only the
+  // quantity changes - unless nothing is left, which is always ৳0.
+  private async takeOffLine(
+    manager: EntityManager,
+    cart: CartsEntity,
+    units: number,
+  ): Promise<{ amountRemoved: number | null }> {
+    const remaining = Math.max(0, Number(cart.Quantity) - units);
+    const pricing = await this.pricingOf(manager, cart);
+    const newTotal =
+      remaining === 0 ? 0 : pricing ? lineTotalFor(pricing, remaining) : null;
+    if (newTotal === null) {
+      await manager.query(`UPDATE cart SET "Quantity" = $1 WHERE id = $2`, [
+        remaining,
+        cart.id,
+      ]);
+      return { amountRemoved: null };
+    }
+    const oldTotal = Number(cart.totalPrice) || 0;
+    const total = Math.min(newTotal, oldTotal);
+    await manager.query(
+      `UPDATE cart SET "Quantity" = $1, "totalPrice" = $2 WHERE id = $3`,
+      [remaining, total, cart.id],
+    );
+    return { amountRemoved: oldTotal - total };
+  }
+
+  // Whole order cancelled/returned: every line to 0 units and ৳0. What was
+  // ordered stays in orderedQuantity/orderedTotalPrice (saved first for
+  // older lines where it can be known).
+  private async clearWholeOrder(manager: EntityManager, historyId: number) {
+    const lines = await manager.getRepository(CartsEntity).find({
+      where: { history: { id: historyId } },
+      order: { id: 'ASC' },
+    });
+    for (const cart of lines) {
+      if (Number(cart.Quantity) > 0) await this.pricingOf(manager, cart);
+      await manager.query(
+        `UPDATE cart SET "Quantity" = 0, "totalPrice" = 0 WHERE id = $1`,
+        [cart.id],
+      );
+    }
+    await this.dropFeeIfNothingLeft(manager, historyId);
+  }
+
+  // Nothing left on the order and it never shipped: drop the delivery fee
+  // too, keeping the original in orderedDeliveryFee. An order that shipped
+  // keeps its fee (the courier was booked or paid). Order row must be
+  // locked. Returns whether the fee was dropped.
+  private async dropFeeIfNothingLeft(
+    manager: EntityManager,
+    historyId: number,
+  ): Promise<boolean> {
+    const [h] = await manager.query(
+      `SELECT "deliveryFee", "droppedOffDate", "outDate", "deliveredDate",
+              "returnDate", "courierInfoId"
+         FROM "buying-history" WHERE id = $1`,
+      [historyId],
+    );
+    if (!h || !(Number(h.deliveryFee) > 0) || hasShipped(h)) return false;
+    const [c] = await manager.query(
+      `SELECT count(*)::int AS lines,
+              count(*) FILTER (WHERE "Quantity" > 0)::int AS "withItems"
+         FROM cart WHERE "historyId" = $1`,
+      [historyId],
+    );
+    if (!(Number(c?.lines) > 0) || Number(c?.withItems) > 0) return false;
+    await manager.query(
+      `UPDATE "buying-history"
+          SET "orderedDeliveryFee" = COALESCE("orderedDeliveryFee", "deliveryFee"),
+              "deliveryFee" = 0
+        WHERE id = $1`,
+      [historyId],
+    );
+    return true;
+  }
+
   // create new cart object
-  // Runs inside createNewBuy's transaction. Each cart is claimed with a
-  // conditional update (isBought false -> true), so a cart that is already part
-  // of an order - or claimed by a concurrent request - is rejected and the
-  // whole order rolls back.
+  // Runs inside createNewBuy's transaction: if ANY line fails, the whole
+  // order rolls back - no order row, no claimed carts, no stock change.
+  //
+  // 1. Each cart is claimed with a conditional update (isBought false ->
+  //    true), so a cart already in an order - or claimed by a concurrent
+  //    request - is rejected.
+  // 2. Every line must have a stock row; quantity 0 = sold out.
+  // 3. Stock is checked and deducted in ONE statement per stock row
+  //    (UPDATE ... WHERE quantity >= wanted), using the TOTAL of all lines
+  //    for that row. The row lock is held until commit, so two orders for
+  //    the last unit can't both succeed. Rows are locked lowest id first so
+  //    two orders sharing rows can't deadlock.
   async createNewCartObject(buy, cartsData, manager) {
     const cartRepo = manager.getRepository(this.cartRepo.target);
     const productRepo = manager.getRepository(this.productRepo.target);
-    const pscRepo = manager.getRepository(this.productSizeCategoryRepo.target);
-    let attached = 0;
 
-    for (const cartDataId of cartsData) {
+    // ---- 1 + 2: claim every line and find its stock row ----------------
+    const lines: { cart: CartsEntity; stockRowId: number; label: string }[] =
+      [];
+    // Unique and lowest id first: a repeated id is one line, not a 409, and
+    // every order claims its carts in the same order.
+    for (const cartDataId of uniqueSortedIds(cartsData)) {
       const claimed = await cartRepo.update(
         { id: cartDataId, isBought: false },
         { isBought: true },
@@ -3739,58 +4292,104 @@ export class AdminService implements OnModuleInit {
         where: { id: cartDataId },
         relations: ['product', 'category'],
       });
-
-      const productInfo = await productRepo.findOne({
-        where: {
-          id: cart.product.id,
-        },
-      });
-
-      await productRepo.update(productInfo.id, {
-        salesCount: productInfo.salesCount + 1,
-      });
-
-      const size = await this.getSizeByName(cart.size);
-      // The item is already claimed, so it is attached to the order either
-      // way; only the stock deduction is skipped when the size is unknown.
-      if (!size) {
-        console.error(`Size not found for size name: ${cart.size}`);
-      } else {
-        const pscObj = await pscRepo.findOne({
-          where: {
-            category: cart.category,
-            size: size,
-            product: { id: cart.product.id },
-          },
-          relations: ['product'],
-        });
-
-        if (pscObj) {
-          if (pscObj.quantity) {
-            // Stock is tracked for this size: never sell more than is left.
-            if (pscObj.quantity < cart.Quantity) {
-              throw new HttpException(
-                `Sorry, only ${pscObj.quantity} of "${cart.ProductName}" (size ${cart.size}) left in stock. Please lower the quantity in your cart.`,
-                HttpStatus.CONFLICT,
-              );
-            }
-            pscObj.quantity -= cart.Quantity;
-          }
-          await pscRepo.save(pscObj);
-        } else {
-          console.error(
-            `Product-Size-Category object not found for Cart ID: ${cartDataId}`,
-          );
-        }
+      const label = lineLabel(
+        cart?.ProductName || cart?.product?.name || 'This item',
+        normalizeSizeName(cart?.size),
+      );
+      if (!cart?.product) {
+        throw new HttpException(
+          noLongerAvailableMessage(label),
+          HttpStatus.CONFLICT,
+        );
+      }
+      if (!isValidLineQuantity(cart.Quantity)) {
+        throw new HttpException(
+          `The quantity of ${label} is not valid. Please update your cart.`,
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+      if (Number(cart.Quantity) > MAX_LINE_QUANTITY) {
+        throw new HttpException(tooManyMessage(label), HttpStatus.BAD_REQUEST);
       }
 
-      cart.isBought = true;
-      cart.totalPrice = Math.ceil(
-        (cart.product.sellingPrice -
-          (cart.product.sellingPrice * cart.product.discountPercentage) / 100 +
-          (cart.product.sellingPrice * cart.product.vatPercentage) / 100) *
-          cart.Quantity,
+      const stockRow = await this.findStockRow(
+        manager,
+        cart.product.id,
+        cart.category?.id,
+        cart.size,
       );
+      if (!stockRow) {
+        throw new HttpException(
+          noLongerAvailableMessage(label),
+          HttpStatus.CONFLICT,
+        );
+      }
+      lines.push({ cart, stockRowId: stockRow.id, label });
+    }
+
+    // ---- 3: check + deduct atomically, per stock row --------------------
+    for (const row of totalPerStockRow(
+      lines.map((l) => ({
+        stockRowId: l.stockRowId,
+        quantity: Number(l.cart.Quantity),
+        label: l.label,
+      })),
+    )) {
+      const res = await manager
+        .createQueryBuilder()
+        .update(ProductSizeCategoryEntity)
+        .set({ quantity: () => '"quantity" - :wanted' })
+        .where('id = :id AND "quantity" >= :wanted', {
+          id: row.stockRowId,
+          wanted: row.quantity,
+        })
+        .execute();
+      if (!res.affected) {
+        const left = await manager
+          .getRepository(ProductSizeCategoryEntity)
+          .findOne({ where: { id: row.stockRowId } });
+        throw new HttpException(
+          notEnoughStockMessage(
+            row.label,
+            Number(left?.quantity) || 0,
+            row.quantity,
+          ),
+          HttpStatus.CONFLICT,
+        );
+      }
+    }
+
+    // ---- sales count: +1 per line, products locked lowest id first ------
+    // increment() is a single UPDATE, so two orders at once can't lose a count.
+    for (const [productId, count] of linesPerProduct(
+      lines.map((l) => l.cart.product.id),
+    )) {
+      await productRepo.increment({ id: productId }, 'salesCount', count);
+    }
+
+    // ---- "In stock" label: off for every product that just sold out -----
+    // Only rows this order already locked above, so no new lock order.
+    await manager.query(
+      `UPDATE product p SET "ifStock" = false
+        WHERE p.id = ANY($1::int[]) AND p."ifStock" = true
+          AND NOT EXISTS (SELECT 1 FROM product_size_category psc
+                           WHERE psc."productId" = p.id AND psc.quantity > 0)`,
+      [uniqueSortedIds(lines.map((l) => l.cart.product.id))],
+    );
+
+    // ---- attach every line to the order ---------------------------------
+    let attached = 0;
+    for (const { cart } of lines) {
+      cart.isBought = true;
+      // What this line took, so a cancel/return can put exactly that back.
+      cart.stockTakenQuantity = Number(cart.Quantity);
+      cart.restockedQuantity = 0;
+      const unit = unitPriceOf(cart.product);
+      cart.totalPrice = Math.ceil(unit * cart.Quantity);
+      // The line as ordered, kept when items are later cancelled/returned.
+      cart.unitPrice = unit;
+      cart.orderedQuantity = Number(cart.Quantity);
+      cart.orderedTotalPrice = cart.totalPrice;
       cart.history = buy;
       await cartRepo.save(cart);
       attached += 1;
@@ -3814,9 +4413,9 @@ export class AdminService implements OnModuleInit {
     if (!email || !uniqueId) {
       throw new HttpException('Forbidden', HttpStatus.FORBIDDEN);
     }
-    if (!Number.isInteger(qty) || qty < 1 || qty > 10) {
+    if (!Number.isInteger(qty) || qty < 1 || qty > MAX_LINE_QUANTITY) {
       throw new HttpException(
-        'Quantity must be between 1 and 10.',
+        `Quantity must be between 1 and ${MAX_LINE_QUANTITY}.`,
         HttpStatus.BAD_REQUEST,
       );
     }
@@ -3829,22 +4428,34 @@ export class AdminService implements OnModuleInit {
       throw new NotFoundException('Cart item not found.');
     }
 
-    // Don't let the cart hold more than is in stock (when stock is tracked).
-    const size = cart.size ? await this.getSizeByName(cart.size) : null;
-    if (size) {
-      const stock = await this.productSizeCategoryRepo.findOne({
-        where: {
-          category: cart.category,
-          size,
-          product: { id: cart.product.id },
-        },
-      });
-      if (stock?.quantity && qty > stock.quantity) {
-        throw new HttpException(
-          `Only ${stock.quantity} left in stock.`,
-          HttpStatus.CONFLICT,
-        );
-      }
+    // Don't let the cart hold more than is in stock (0 = sold out). Same
+    // stock row as the order will use. Advisory only: the order re-checks
+    // atomically, since stock can change between now and checkout.
+    const label = lineLabel(
+      cart.ProductName || cart.product?.name || 'This item',
+      normalizeSizeName(cart.size),
+    );
+    const stock = cart.product
+      ? await this.findStockRow(
+          this.productSizeCategoryRepo.manager,
+          cart.product.id,
+          cart.category?.id,
+          cart.size,
+        )
+      : null;
+    if (!stock) {
+      throw new HttpException(
+        noLongerAvailableMessage(label),
+        HttpStatus.CONFLICT,
+      );
+    }
+    if (qty > stock.quantity) {
+      throw new HttpException(
+        stock.quantity > 0
+          ? `Only ${stock.quantity} left in stock.`
+          : `Sorry, ${label} is sold out.`,
+        HttpStatus.CONFLICT,
+      );
     }
 
     await this.cartRepo.update(cart.id, { Quantity: qty });
@@ -3853,29 +4464,52 @@ export class AdminService implements OnModuleInit {
 
   // create new cart
   async createNewCart(myDto) {
+    // Same rule the order applies: a whole number, at least 1. The order
+    // re-checks (older carts may hold anything), this just stops new bad
+    // lines - e.g. a sold-out size added with quantity 0 - at the door.
+    if (!isValidLineQuantity(myDto?.Quantity)) {
+      throw new HttpException(
+        'Quantity must be a whole number of at least 1.',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    if (Number(myDto.Quantity) > MAX_LINE_QUANTITY) {
+      throw new HttpException(tooManyMessage(), HttpStatus.BAD_REQUEST);
+    }
     const selectedProduct = await this.getProductById(myDto.productId);
-    myDto.product = selectedProduct;
-    myDto.uniqueId = uuidv4();
-    myDto.category =
+    const category =
       myDto?.category && (await this.getSubSubCategoryById(myDto.category));
 
     // Check if customer exists, create one if not
+    let customer = null; // null if no email is provided
     if (myDto?.customerEmail) {
-      let customer = await this.getUserByEmail(myDto.customerEmail);
+      customer = await this.getUserByEmail(myDto.customerEmail);
       if (!customer) {
         // Create a new customer if not found
         customer = await this.userRepo.save({ email: myDto.customerEmail });
       }
-      myDto.customer = customer;
-    } else {
-      myDto.customer = null; // Explicitly set to null if no email is provided
     }
 
-    myDto.coupon =
+    const coupon =
       myDto?.couponId && (await this.getCouponById(myDto?.couponId));
     const selectedColor = await this.getColorById(myDto.colorId);
-    myDto.ProductName = selectedColor.name + ' ' + selectedProduct.name;
-    const newCart = this.cartRepo.create({ ...myDto });
+
+    // Only the fields a shopper chooses. This used to copy the whole request
+    // body onto the row, so a request could set id (overwrite someone else's
+    // cart), isBought/history (attach a line to an existing order),
+    // totalPrice, or the stock bookkeeping that cancel/return trusts.
+    const newCart = this.cartRepo.create({
+      product: selectedProduct,
+      category: category || undefined,
+      customer,
+      coupon: coupon || undefined,
+      uniqueId: uuidv4(),
+      ProductName: selectedColor.name + ' ' + selectedProduct.name,
+      Quantity: Number(myDto.Quantity),
+      size: myDto.size,
+      maleSize: myDto.maleSize,
+      femaleSize: myDto.femaleSize,
+    });
 
     const savedProduct = await this.cartRepo.save(newCart);
     return savedProduct;
@@ -4060,40 +4694,6 @@ export class AdminService implements OnModuleInit {
     }
   }
 
-  // update discount
-  async updateDiscount(myDto: {
-    categoryIds: number[];
-    discountPercentage: number;
-  }) {
-    const { categoryIds, discountPercentage } = myDto;
-
-    const products = await this.productRepo
-      .createQueryBuilder('product')
-      .leftJoin('product.pscs', 'psc')
-      .leftJoin('psc.category', 'category')
-      .where('category.id IN (:...categoryIds)', { categoryIds })
-      .select('product.id')
-      .getMany();
-
-    const productIds = products.map((p) => p.id);
-
-    if (productIds.length === 0) {
-      return { message: 'No products found in the given categories.' };
-    }
-
-    const result = await this.productRepo
-      .createQueryBuilder()
-      .update()
-      .set({ discountPercentage })
-      .whereInIds(productIds)
-      .execute();
-
-    return {
-      message: 'Updated discount successfully',
-      updatedCount: result.affected,
-    };
-  }
-
   // create new arrivals
   async addNewArrivals(myDto) {
     try {
@@ -4223,61 +4823,6 @@ export class AdminService implements OnModuleInit {
     if (!Number.isInteger(serial) || serial < 1 || serial > 8) {
       throw new BadRequestException(`Serial must be between 1 and ${8}`);
     }
-  }
-
-  parseBDDate(dateStr: string): Date {
-    const bdTime = new Date(dateStr);
-    // add 6 hours
-    bdTime.setHours(bdTime.getHours() + 6);
-    return bdTime;
-  }
-
-  // create new pop up
-  async addNewPopUp(myDto) {
-    // Check for existing active popup
-    const activePopups = await this.activePopRepo.find({
-      order: { id: 'ASC' },
-      relations: ['popup'],
-    });
-
-    const allPopUps = await this.popUpRepo.find();
-    // 2025-06-26T17:13',
-    //   endDate: '2025-06-30T17:24',
-
-    const existingActive = activePopups[0]; // first row, if any
-
-    const now = new Date();
-
-    const newPopUp = this.popUpRepo.create({
-      filename: myDto.filename,
-      title: myDto?.title || null,
-      url: myDto?.url || null,
-      isActive: existingActive
-        ? existingActive?.popup?.endDate < now &&
-          (myDto.isActive === 'true' || myDto.isActive === true)
-        : myDto.isActive === 'true' || myDto.isActive === true,
-      startDate: myDto.startDate ? this.parseBDDate(myDto.startDate) : null,
-      endDate: myDto.endDate ? this.parseBDDate(myDto.endDate) : null,
-    });
-
-    const savedPopUp = await this.popUpRepo.save(newPopUp);
-
-    if (existingActive) {
-      const existingEndDate = existingActive.popup?.endDate;
-
-      if (!existingEndDate || existingEndDate < now) {
-        // expired, update
-        await this.activePopRepo.update({ id: 1 }, { popup: savedPopUp });
-      } else {
-        // still valid, do not update
-      }
-    } else {
-      // No active popup row, create new one
-      const newActive = this.activePopRepo.create({ popup: savedPopUp });
-      await this.activePopRepo.save(newActive);
-    }
-
-    return savedPopUp;
   }
 
   // add product photos

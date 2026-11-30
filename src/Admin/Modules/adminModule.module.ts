@@ -35,11 +35,13 @@ import { MessageEntity } from "src/Global/Entities/messages.entity";
 import { NewArrivalEntity } from "src/Global/Entities/new-arrival.entity";
 import { HomeSectionEntity } from "src/Global/Entities/home-section.entity";
 import { PopUpEntity } from "src/Global/Entities/pop-up.entity";
-import { ActivePopUpEntity } from "src/Global/Entities/active-pop-up.entity";
+import { PopUpsController } from "../pop-ups/pop-ups.controller";
+import { PopUpsService } from "../pop-ups/pop-ups.service";
 import { JwtModule } from "@nestjs/jwt";
 import { BlacklistToken } from "src/Global/Entities/blacklist-token.entity";
 import { PassportModule } from "@nestjs/passport";
 import { OrderAccessGuard } from "../Guards/order-access.guard";
+import { CartOwnerGuard } from "../Guards/cart-owner.guard";
 import { FirebaseAuthGuard } from "../Guards/firebase-auth.guard";
 import { ConfigModule, ConfigService } from "@nestjs/config";
 import { JwtStrategy } from "../strategies/jwt.strategy";
@@ -59,6 +61,13 @@ import { AuditService } from "src/Rbac/audit.service";
 import { AuditInterceptor } from "src/Rbac/audit.interceptor";
 import { StaffService } from "src/Rbac/staff.service";
 import { RbacController } from "src/Rbac/rbac.controller";
+import { DiscountController } from "../Controllers/discount.controller";
+import { ProductDiscountService } from "../Services/product-discount.service";
+import { SiteSettingEntity } from "src/Global/Entities/site-setting.entity";
+import { SiteSettingsController } from "../site-settings/site-settings.controller";
+import { SiteSettingsService } from "../site-settings/site-settings.service";
+import { PaymentMethodsController } from "../payment-methods/payment-methods.controller";
+import { PaymentMethodsService } from "../payment-methods/payment-methods.service";
 import { ProductColorEntity } from "src/Global/Entities/product-color.entity";
 import { ProductVariantEntity } from "src/Global/Entities/product-variant.entity";
 import { VariantSyncService } from "src/Variants/variant-sync.service";
@@ -78,7 +87,6 @@ import { VariantSyncService } from "src/Variants/variant-sync.service";
         }),
 
         TypeOrmModule.forFeature([
-            ActivePopUpEntity,
             ActivityEntity,
             AdminEntity,
             BannerEntity,
@@ -116,6 +124,7 @@ import { VariantSyncService } from "src/Variants/variant-sync.service";
             RoleEntity,
             RolePermissionEntity,
             AuditLogEntity,
+            SiteSettingEntity,
             SizeEntity,
             SubCategoryEntity,
             SubSubCategoryEntity,
@@ -127,11 +136,17 @@ import { VariantSyncService } from "src/Variants/variant-sync.service";
     controllers: [
         AdminController,
         RbacController,
+        PopUpsController,
+        DiscountController,
+        SiteSettingsController,
+        PaymentMethodsController,
     ],
     providers: [
         AdminService,
+        ProductDiscountService,
         JwtStrategy,
         OrderAccessGuard,
+        CartOwnerGuard,
         FirebaseAuthGuard,
         ConfigService,
         RbacService,
@@ -143,6 +158,9 @@ import { VariantSyncService } from "src/Variants/variant-sync.service";
         VariantSyncService,
         // Global: records every staff write (see src/Rbac/audit.interceptor).
         { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
+        PopUpsService,
+        SiteSettingsService,
+        PaymentMethodsService,
     ],
 })
 

@@ -25,6 +25,7 @@ import {
   ParseFilePipeBuilder,
   HttpStatus,
   BadRequestException,
+  ForbiddenException,
   UseGuards,
   Req,
   HttpException,
@@ -44,6 +45,13 @@ import * as path from 'path';
 import { extname } from 'path';
 import * as fs from 'fs';
 import { OrderAccessGuard } from '../Guards/order-access.guard';
+import {
+  CartOwnerGuard,
+  assertCartOwner,
+  isGuestCartEmail,
+  normalizeEmail,
+  requireProvenEmail,
+} from '../Guards/cart-owner.guard';
 import { FirebaseAuthGuard } from '../Guards/firebase-auth.guard';
 import { randomBytes } from 'crypto';
 import cloudinary from '../Services/cloudinary.config';
@@ -158,12 +166,24 @@ export class AdminController {
 
   // Merge a guest's cart/order history into the real account they just
   // logged into or registered as - see AdminService.mergeGuestCart.
-  @Public()
+  // Both sides are checked: the target must be the caller's own, proven
+  // account, and the source must be a guest cart. Otherwise anyone could
+  // move a real customer's cart and orders into their own account.
+  @UseGuards(CartOwnerGuard)
+  @SelfGuarded()
   @Post('merge-guest-cart')
   async mergeGuestCart(
+    @Req() req,
     @Body('guestEmail') guestEmail: string,
     @Body('realEmail') realEmail: string,
   ) {
+    const proven = requireProvenEmail(req);
+    if (normalizeEmail(realEmail) !== proven) {
+      throw new ForbiddenException('Forbidden');
+    }
+    if (!isGuestCartEmail(guestEmail)) {
+      throw new BadRequestException('Only a guest cart can be merged.');
+    }
     return await this.adminService.mergeGuestCart(guestEmail, realEmail);
   }
 
@@ -672,10 +692,14 @@ export class AdminController {
     return this.adminService.deleteCarts(myDto?.checkedItems, myDto?.email);
   }
 
-  // a customer's (or guest's) own cart - never anyone else's
-  @Public()
+  // a customer's (or guest's) own cart - never anyone else's. A real
+  // account's cart needs a token proving that email; a guest cart is
+  // reachable by its unguessable guest email (see CartOwnerGuard).
+  @UseGuards(CartOwnerGuard)
+  @SelfGuarded()
   @Get('get-all-carts')
-  getAllCarts(@Query('email') email: string) {
+  getAllCarts(@Req() req, @Query('email') email: string) {
+    assertCartOwner(req, email);
     return this.adminService.getAllCarts(email);
   }
 
@@ -730,21 +754,7 @@ export class AdminController {
     return this.adminService.saveHomeSections(body?.sections);
   }
 
-  // view active pop up
-  @Public()
-  @Get('view-active-pop-up')
-  async viewActivePopUp() {
-    const result = await this.adminService.viewActivePopUp();
-    return result;
-  }
-
-  // view all pop up
-  @Public()
-  @Get('view-all-pop-up')
-  async viewAllPopUp() {
-    const result = await this.adminService.viewAllPopUp();
-    return result;
-  }
+  // Pop-up routes live in src/Admin/pop-ups/pop-ups.controller.ts.
 
   // view genders
   @Public()
@@ -903,17 +913,6 @@ export class AdminController {
   @Put('update-customization-request/:id')
   updateCustomReq(@Param('id') id: string, @Body() mydata) {
     return this.adminService.updateCustomReq(id, mydata);
-  }
-
-  //update active pop up
-  @RequirePermissions(P.CONTENT_MANAGE)
-  @Put('update-active-pop-up/:id')
-  // @UsePipes(ValidationPipe)
-  async updateActivePop(
-    @Param('id') id: number,
-    // @Body() myDto,
-  ) {
-    return this.adminService.updateActivePop(id);
   }
 
   //update sub sub category by id
@@ -1442,12 +1441,7 @@ export class AdminController {
     }
   }
 
-  // update discount
-  @RequirePermissions(P.PRICING_DISCOUNT)
-  @Put('update-discount')
-  updateDiscount(@Body() mydata) {
-    return this.adminService.updateDiscount(mydata);
-  }
+  // Bulk discount (PUT /admin/update-discount) lives in DiscountController.
 
   //add new arrivals
   @RequirePermissions(P.CONTENT_MANAGE)
@@ -1480,33 +1474,6 @@ export class AdminController {
   @Patch('discontinue-new-arrival/:id')
   async discontinueNewArrival(@Param('id', ParseIntPipe) id: number) {
     return this.adminService.discontinueNewArrival(id);
-  }
-
-  //add pop up
-  @RequirePermissions(P.CONTENT_MANAGE)
-  @Post('/add-new-pop-up')
-  @UseInterceptors(
-    FileInterceptor('filename', {
-      fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/^.*\.(jpg|webp|png|jpeg|gif)$/))
-          cb(null, true);
-        else {
-          cb(new MulterError('LIMIT_UNEXPECTED_FILE', 'filename'), false);
-        }
-      },
-      limits: { fileSize: 30000000 },
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, file.originalname + '-' + Date.now());
-        },
-      }),
-    }),
-  )
-  @UsePipes(new ValidationPipe())
-  addNewPopUp(@Body() mydata, @UploadedFile() imageobj: Express.Multer.File) {
-    mydata.filename = imageobj.filename;
-    return this.adminService.addNewPopUp(mydata);
   }
 
   // product pictures add
