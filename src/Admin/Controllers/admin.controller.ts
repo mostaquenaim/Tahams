@@ -1289,7 +1289,7 @@ export class AdminController {
   @UseInterceptors(
     FileInterceptor('myfile', {
       fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/^.*\.(jpg|webp|png|jpeg|gif)$/))
+        if (file.originalname.match(/^.*\.(jpg|webp|png|jpeg|gif)$/i))
           cb(null, true);
         else {
           cb(new MulterError('LIMIT_UNEXPECTED_FILE', 'myfile'), false);
@@ -1482,7 +1482,7 @@ export class AdminController {
   @UseInterceptors(
     FilesInterceptor('myfiles', 10, {
       fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/\.(jpg|jpeg|png|gif|webp)$/)) {
+        if (file.originalname.match(/\.(jpg|jpeg|png|gif|webp)$/i)) {
           cb(null, true);
         } else {
           cb(new Error('Unsupported file type'), false);
