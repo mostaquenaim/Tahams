@@ -9,6 +9,7 @@
  *     missing) is refused with a clear message and leaves NO file behind
  *   - permissions still run before any file is written
  *   - served uploads can never run scripts (CSP sandbox)
+ * Also: the product list filter (used to run ?filter= as raw SQL).
  *
  * Database: <DB_NAME from .env>_uploads_e2e (or UPLOADS_E2E_DB_NAME). Created
  * if missing and WIPED at the start of every run. Refuses names that don't end
@@ -464,7 +465,7 @@ describe('add product as a content editor (real service, real thumbnails)', () =
 /* other upload routes with their own flows                            */
 /* ------------------------------------------------------------------ */
 
-describe('pop-ups and employee upload', () => {
+describe('pop-ups and the removed employee upload', () => {
   it('pop-up accepts a .jfif and an uppercase .PNG', async () => {
     for (const [i, file] of [
       { buf: IMG.jpg, name: 'banner.jfif', type: 'image/jpeg' },
@@ -491,18 +492,58 @@ describe('pop-ups and employee upload', () => {
     expect(await newFiles(snap)).toEqual([]);
   });
 
-  it('employee upload (public) only stores real images', async () => {
-    const ok = await send('post', '/employee/upload', undefined, 'file', [
-      { buf: IMG.jpg, name: 'x.jfif', type: 'image/jpeg' },
-    ]);
-    expect(ok.status).toBe(201);
-    expect(ok.text).toMatch(/\.jpg$/);
+  it('the old public employee upload is gone and stores nothing', async () => {
     const snap = await snapshot();
-    const bad = await send('post', '/employee/upload', undefined, 'file', [
-      { buf: IMG.html, name: 'x.png', type: 'image/png' },
+    const res = await send('post', '/employee/upload', undefined, 'file', [
+      { buf: IMG.jpg, name: 'x.jpg', type: 'image/jpeg' },
     ]);
-    expect(bad.status).toBe(400);
+    expect(res.status).toBe(404);
     expect(await newFiles(snap)).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* product list (admin "All products" / "Publish product" pages)       */
+/* ------------------------------------------------------------------ */
+
+describe('GET /admin/view-all-products filter', () => {
+  const list = (query: string) => request(http).get(`/api/admin/view-all-products${query}`);
+
+  it('returns published, unpublished and all products like the admin pages expect', async () => {
+    // the products added above start unpublished; publish one
+    const [first] = await ds.query('SELECT id FROM product ORDER BY id LIMIT 1');
+    await ds.query('UPDATE product SET publishable = true WHERE id = $1', [first.id]);
+    const [{ total, published }] = await ds.query(
+      'SELECT count(*)::int AS total, count(*) FILTER (WHERE publishable)::int AS published FROM product',
+    );
+    expect(total).toBeGreaterThan(1);
+
+    const all = await list('');
+    expect(all.status).toBe(200); // used to be a 500
+    expect(all.body).toHaveLength(total);
+
+    const pub = await list('?filter[publishable]=true');
+    expect(pub.status).toBe(200);
+    expect(pub.body).toHaveLength(published);
+    expect(pub.body.every((p) => p.publishable === true)).toBe(true);
+
+    const unpub = await list('?filter[publishable]=false');
+    expect(unpub.status).toBe(200);
+    expect(unpub.body).toHaveLength(total - published);
+    expect(unpub.body.every((p) => p.publishable === false)).toBe(true);
+  });
+
+  it.each([
+    ['always-true SQL', '?filter=1%3D1'],
+    ['always-false SQL', '?filter=1%3D0'],
+    ['a subquery on users', '?filter=(SELECT%20count(*)%20FROM%20users)%3E0'],
+    ['SQL in the value', "?filter[publishable]=true'%20OR%20'1'%3D'1"],
+    ['SQL in the key', '?filter[1%3D1%20OR%20publishable]=true'],
+    ['an unknown column', '?filter[buyingPrice]=100'],
+  ])('refuses %s with 400 (the filter used to run as raw SQL)', async (_label, query) => {
+    const res = await list(query);
+    expect(res.status).toBe(400);
+    expect(Array.isArray(res.body)).toBe(false);
   });
 });
 

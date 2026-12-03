@@ -1,4 +1,5 @@
 /* eslint-disable prettier/prettier */
+import { ProductListFilter } from 'src/Global/product-list-filter';
 import {
   BadRequestException,
   ConflictException,
@@ -1160,18 +1161,24 @@ export class AdminService implements OnModuleInit {
   }
 
   // view all product
-  async viewAllProducts(filters: any) {
+  // Filters come only from parseProductListFilter (or internal callers) and are
+  // always bound as parameters - never hand a caller's value to andWhere().
+  async viewAllProducts(filters: ProductListFilter = {}) {
     try {
-      const products = await this.productRepo
+      const query = this.productRepo
         .createQueryBuilder('product')
         .leftJoinAndSelect('product.color', 'color')
         .leftJoinAndSelect('product.fabric', 'fabric')
         .leftJoinAndSelect('product.productPictures', 'productPicture')
         .leftJoinAndSelect('product.pscs', 'psc')
         .leftJoinAndSelect('psc.category', 'subSubCategory')
-        .leftJoinAndSelect('psc.size', 'size')
-        .andWhere(filters)
-        .getMany();
+        .leftJoinAndSelect('psc.size', 'size');
+      if (typeof filters?.publishable === 'boolean') {
+        query.andWhere('product.publishable = :publishable', {
+          publishable: filters.publishable,
+        });
+      }
+      const products = await query.getMany();
 
 
       return products;
