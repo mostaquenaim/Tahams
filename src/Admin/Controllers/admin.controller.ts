@@ -33,6 +33,7 @@ import {
   ImageUpload,
   UPLOAD_RESPONSE_CSP,
 } from 'src/Global/uploads/image-upload';
+import { parseProductListFilter } from 'src/Global/product-list-filter';
 import CouponForm from 'src/Global/DTOs/couponform.dto';
 import ProductForm from 'src/Global/DTOs/productForm.dto';
 import * as path from 'path';
@@ -1061,8 +1062,9 @@ export class AdminController {
   // view all product
   @Public()
   @Get('view-all-products')
-  viewAllProducts(@Query('filter') query: any) {
-    return this.adminService.viewAllProducts(query && query);
+  viewAllProducts(@Query('filter') filter: unknown) {
+    // Never pass the query string to the database as-is: it used to run as raw SQL.
+    return this.adminService.viewAllProducts(parseProductListFilter(filter));
   }
 
   // view related products
