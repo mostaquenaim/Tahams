@@ -18,26 +18,25 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { randomBytes } from 'crypto';
 import { diskStorage } from 'multer';
-import { extname } from 'path';
+import { guessImageExt } from 'src/Global/uploads/image-upload';
 import { Public, RequirePermissions } from 'src/Rbac/access.decorators';
 import { P } from 'src/Rbac/permissions';
-import { IMAGE_MAX_BYTES, IMAGE_TYPES } from './pop-up-rules';
+import { IMAGE_MAX_BYTES } from './pop-up-rules';
 import { PopUpsService, UPLOADS_DIR } from './pop-ups.service';
 
-const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
-
-// Multipart image upload for create / edit. The real file type is checked
-// again from its first bytes in PopUpsService (a browser can lie).
+// Multipart image upload for create / edit. Accepted and named by the same
+// rule as every other image upload (guessImageExt: type first, then name, so
+// .JPG / .jfif / no extension are fine). The real file type is checked again
+// from its first bytes in PopUpsService (a browser can lie).
 const imageUpload = () =>
   FileInterceptor('image', {
     storage: diskStorage({
       destination: UPLOADS_DIR,
       filename: (_req, file, cb) =>
-        cb(null, `popup-${Date.now()}-${randomBytes(6).toString('hex')}${IMAGE_TYPES[file.mimetype]}`),
+        cb(null, `popup-${Date.now()}-${randomBytes(6).toString('hex')}${guessImageExt(file)}`),
     }),
     fileFilter: (_req, file, cb) => {
-      const ext = extname(file.originalname || '').toLowerCase();
-      if (IMAGE_TYPES[file.mimetype] && ALLOWED_EXTENSIONS.includes(ext)) return cb(null, true);
+      if (guessImageExt(file)) return cb(null, true);
       cb(new BadRequestException({ statusCode: 400, message: 'Use a JPG, PNG, WebP or GIF image.', fields: { image: 'Use a JPG, PNG, WebP or GIF image.' } }), false);
     },
     limits: { fileSize: IMAGE_MAX_BYTES, files: 1, fields: 10, fieldSize: 4 * 1024 },

@@ -4,13 +4,11 @@ import {
   Get,
   Param,
   Post,
-  UseInterceptors,
   UploadedFile,
   Res
 } from '@nestjs/common';
 import { EmployeeService } from '../Services/employee.service';
-import { MulterError, diskStorage } from "multer";
-import { FileInterceptor } from '@nestjs/platform-express';
+import { ImageUpload, UPLOAD_RESPONSE_CSP } from 'src/Global/uploads/image-upload';
 import { EmployeeForm } from '../DTOs/employeeform.dto';
 import { Public } from 'src/Rbac/access.decorators';
 
@@ -47,23 +45,7 @@ export class EmployeeController {
 
   @Public()
   @Post('upload')
-  @UseInterceptors(FileInterceptor('file',
-    {
-      fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/^.*\.(jpg|webp|png|jpeg)$/))
-          cb(null, true);
-        else {
-          cb(new MulterError('LIMIT_UNEXPECTED_FILE', 'image'), false);
-        }
-      },
-      limits: { fileSize: 30000 },
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, Date.now() + file.originalname)
-        },
-      })
-    }))
+  @ImageUpload('file', { required: true, maxBytes: 30000 })
   uploadFile(@UploadedFile() file: Express.Multer.File) {
     return file.filename;
   }
@@ -71,6 +53,7 @@ export class EmployeeController {
   @Public()
   @Get('/getimage/:name')
   getImages(@Param('name') name, @Res() res) {
+    res.setHeader('Content-Security-Policy', UPLOAD_RESPONSE_CSP);
     res.sendFile(name, { root: './uploads' })
   }
 
