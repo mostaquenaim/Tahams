@@ -22,6 +22,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:rbac": "jest --config ./test/jest-rbac-e2e.json --runInBand",
     "test:pop-ups": "jest --config ./test/jest-pop-ups-e2e.json --runInBand",
+    "test:uploads": "jest --config ./test/jest-uploads-e2e.json --runInBand",
     "test:discount": "jest --config ./test/jest-discount-e2e.json --runInBand",
     "test:stock": "jest --config ./test/jest-stock-e2e.json --runInBand",
     "test:totals": "jest --config ./test/jest-totals-e2e.json --runInBand",

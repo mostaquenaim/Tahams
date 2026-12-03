@@ -11,9 +11,6 @@ import {
   UnauthorizedException,
   Session,
   Put,
-  ParseFilePipe,
-  MaxFileSizeValidator,
-  FileTypeValidator,
   Delete,
   UsePipes,
   ValidationPipe,
@@ -32,17 +29,13 @@ import {
 } from '@nestjs/common';
 import { AdminService } from '../Services/admin.service';
 import { AdminForm } from '../DTOs/adminform.dto';
-import { MulterError, diskStorage } from 'multer';
 import {
-  AnyFilesInterceptor,
-  FileFieldsInterceptor,
-  FileInterceptor,
-  FilesInterceptor,
-} from '@nestjs/platform-express';
+  ImageUpload,
+  UPLOAD_RESPONSE_CSP,
+} from 'src/Global/uploads/image-upload';
 import CouponForm from 'src/Global/DTOs/couponform.dto';
 import ProductForm from 'src/Global/DTOs/productForm.dto';
 import * as path from 'path';
-import { extname } from 'path';
 import * as fs from 'fs';
 import { OrderAccessGuard } from '../Guards/order-access.guard';
 import {
@@ -70,29 +63,9 @@ import {
   PERMISSION_GROUPS,
 } from 'src/Rbac/permissions';
 
-// Upload settings for the new-arrival endpoints. Stored names are unique and
-// URL-safe: the thumbnail is named after the stored file, so a reused original
-// name (e.g. "image.webp") must not overwrite an earlier thumbnail or be served
-// from a stale browser cache.
-const arrivalImageUpload = {
-  fileFilter: (req: any, file: Express.Multer.File, cb: any) => {
-    if (/\.(jpg|jpeg|png|webp|gif)$/i.test(file.originalname)) cb(null, true);
-    else cb(new MulterError('LIMIT_UNEXPECTED_FILE', 'filename'), false);
-  },
-  limits: { fileSize: 30000000 },
-  storage: diskStorage({
-    destination: './uploads',
-    filename: (req: any, file: Express.Multer.File, cb: any) => {
-      const ext = extname(file.originalname).toLowerCase();
-      const base =
-        path
-          .basename(file.originalname, extname(file.originalname))
-          .replace(/[^a-zA-Z0-9_-]/g, '-')
-          .slice(0, 40) || 'arrival';
-      cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}-${base}${ext}`);
-    },
-  }),
-};
+// Every image upload below goes through ImageUpload (src/Global/uploads):
+// files are judged by their real type, saved under a unique clean name, and
+// refused with a clear message. Don't add a raw FileInterceptor for images.
 
 @Controller('admin')
 export class AdminController {
@@ -228,27 +201,10 @@ export class AdminController {
   // add banner
   @RequirePermissions(P.CONTENT_MANAGE)
   @Post('add-banner')
-  @UseInterceptors(
-    FileInterceptor('filename', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, file.originalname + '-' + Date.now());
-        },
-      }),
-    }),
-  )
+  @ImageUpload('filename', { required: true, maxBytes: 160000 })
   addBanner(
     @Body() myDto,
-    @UploadedFile(
-      new ParseFilePipe({
-        validators: [
-          new MaxFileSizeValidator({ maxSize: 160000 }),
-          new FileTypeValidator({ fileType: 'png|jpg|jpeg|' }),
-        ],
-      }),
-    )
-    file: Express.Multer.File,
+    @UploadedFile() file: Express.Multer.File,
   ) {
     myDto.filename = file.filename;
     return this.adminService.addBanner(myDto);
@@ -296,16 +252,7 @@ export class AdminController {
   // change banner image
   @RequirePermissions(P.CONTENT_MANAGE)
   @Post('changeBannerImage/:id')
-  @UseInterceptors(
-    FileInterceptor('filename', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, file.originalname + '-' + Date.now());
-        },
-      }),
-    }),
-  )
+  @ImageUpload('filename', { required: true })
   changeBannerImage(
     @Param('id') id,
     // @Body('file') filename,
@@ -364,24 +311,7 @@ export class AdminController {
   // update product
   @RequirePermissions(P.PRODUCTS_EDIT)
   @Put('update-product/:id')
-  @UseInterceptors(
-    FileInterceptor('filename', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: (req, file, cb) => {
-          const baseName = file.originalname.replace(/\.[^/.]+$/, '');
-
-          // make it lowercase and replace spaces/special chars with '-'
-          const safeName = baseName.toLowerCase().replace(/[^a-z0-9]/g, '-');
-
-          const ext = extname(file.originalname);
-          const unique = Math.random().toString(16).slice(2, 8); // 6-char random
-
-          cb(null, `${safeName}-${Date.now()}-${unique}${ext}`);
-        },
-      }),
-    }),
-  )
+  @ImageUpload('filename')
   async updateProduct(
     @Param('id') id,
     @Body() updateProductDto,
@@ -454,16 +384,8 @@ export class AdminController {
   // add payment info
   @Public()
   @Post('/add-payment')
-  @UseInterceptors(
-    FileInterceptor('screenshot', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, Date.now() + file.originalname);
-        },
-      }),
-    }),
-  )
+  // Public: anyone can call this, so it must only ever store real images.
+  @ImageUpload('screenshot', { maxBytes: 15 * 1024 * 1024 })
   addPaymentInfo(
     // @Param('token') token: string,
     @Body() PaymentDetails,
@@ -918,24 +840,7 @@ export class AdminController {
   //update sub sub category by id
   @RequirePermissions(P.CATALOG_MANAGE)
   @Put('update-sub-sub-category/:id')
-  @UseInterceptors(
-    FileInterceptor('myFile', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: (req, file, cb) => {
-          const baseName = file.originalname.replace(/\.[^/.]+$/, '');
-
-          // make it lowercase and replace spaces/special chars with '-'
-          const safeName = baseName.toLowerCase().replace(/[^a-z0-9]/g, '-');
-
-          const ext = extname(file.originalname);
-          const unique = Math.random().toString(16).slice(2, 8); // 6-char random
-
-          cb(null, `${safeName}-${Date.now()}-${unique}${ext}`);
-        },
-      }),
-    }),
-  )
+  @ImageUpload('myFile', { required: true })
   // @UsePipes(ValidationPipe)
   async updateSubSubCategory(
     @Param('id', ParseIntPipe) id: number,
@@ -1050,16 +955,7 @@ export class AdminController {
   // change category image
   @RequirePermissions(P.CATALOG_MANAGE)
   @Post('changeCategoryImage/:id')
-  @UseInterceptors(
-    FileInterceptor('filename', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, Date.now() + file.originalname);
-        },
-      }),
-    }),
-  )
+  @ImageUpload('filename', { required: true })
   changeCategoryImage(
     @Param('id') id,
     // @Body('file') filename,
@@ -1286,24 +1182,7 @@ export class AdminController {
   //add new product/create new product
   @RequirePermissions(P.PRODUCTS_CREATE)
   @Post('/add-product')
-  @UseInterceptors(
-    FileInterceptor('myfile', {
-      fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/^.*\.(jpg|webp|png|jpeg|gif)$/i))
-          cb(null, true);
-        else {
-          cb(new MulterError('LIMIT_UNEXPECTED_FILE', 'myfile'), false);
-        }
-      },
-      limits: { fileSize: 30000000 },
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, Date.now() + file.originalname);
-        },
-      }),
-    }),
-  )
+  @ImageUpload('myfile', { required: true })
   @UsePipes(new ValidationPipe())
   addProductFunc(
     @Body() mydata,
@@ -1316,26 +1195,7 @@ export class AdminController {
   // send customization request
   @Public()
   @Post('send-customize-tee-request')
-  @UseInterceptors(
-    FileInterceptor('previewImage', {
-      fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/^.*\.(jpg|webp|png|jpeg|gif)$/))
-          cb(null, true);
-        else {
-          cb(new MulterError('LIMIT_UNEXPECTED_FILE', 'previewImage'), false);
-        }
-      },
-      limits: { fileSize: 30000000 },
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          const fileExtension = file.mimetype.split('/')[1];
-          const fileName = `custom-${Date.now()}.${fileExtension}`;
-          cb(null, fileName);
-        },
-      }),
-    }),
-  )
+  @ImageUpload('previewImage', { required: true, prefix: 'custom' })
   // @UsePipes(new ValidationPipe())
   async sendCustomizeTeeRequest(
     @Body() designData: any, // Body data
@@ -1374,26 +1234,7 @@ export class AdminController {
   // send image customization element
   @Public()
   @Post('customized-image-element/:id')
-  @UseInterceptors(
-    FileInterceptor('image', {
-      fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/^.*\.(jpg|webp|png|jpeg|gif)$/))
-          cb(null, true);
-        else {
-          cb(new MulterError('LIMIT_UNEXPECTED_FILE', 'image'), false);
-        }
-      },
-      limits: { fileSize: 30000000 },
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          const fileExtension = file.mimetype.split('/')[1];
-          const fileName = `custom-image-${Date.now()}.${fileExtension}`;
-          cb(null, fileName);
-        },
-      }),
-    }),
-  )
+  @ImageUpload('image', { required: true, prefix: 'custom-image' })
   async getCustomImageElement(
     @Param('id') id: number,
     @Body() imageData,
@@ -1446,7 +1287,7 @@ export class AdminController {
   //add new arrivals
   @RequirePermissions(P.CONTENT_MANAGE)
   @Post('/add-new-arrivals')
-  @UseInterceptors(FileInterceptor('filename', arrivalImageUpload))
+  @ImageUpload('filename', { required: true })
   addNewArrivals(
     @Body() mydata,
     @UploadedFile() imageobj?: Express.Multer.File,
@@ -1461,7 +1302,7 @@ export class AdminController {
   // edit an active arrival; the image is optional
   @RequirePermissions(P.CONTENT_MANAGE)
   @Patch('update-new-arrival/:id')
-  @UseInterceptors(FileInterceptor('filename', arrivalImageUpload))
+  @ImageUpload('filename')
   updateNewArrival(
     @Param('id', ParseIntPipe) id: number,
     @Body() mydata,
@@ -1479,32 +1320,7 @@ export class AdminController {
   // product pictures add
   @RequireAnyPermission(P.PRODUCTS_CREATE, P.PRODUCTS_EDIT)
   @Post('/add-product-pictures')
-  @UseInterceptors(
-    FilesInterceptor('myfiles', 10, {
-      fileFilter: (req, file, cb) => {
-        if (file.originalname.match(/\.(jpg|jpeg|png|gif|webp)$/i)) {
-          cb(null, true);
-        } else {
-          cb(new Error('Unsupported file type'), false);
-        }
-      },
-      storage: diskStorage({
-        destination: './uploads',
-        filename: (req, file, cb) => {
-          // take base name without extension
-          const baseName = file.originalname.replace(/\.[^/.]+$/, '');
-
-          // make it lowercase and replace spaces/special chars with '-'
-          const safeName = baseName.toLowerCase().replace(/[^a-z0-9]/g, '-');
-
-          const ext = extname(file.originalname);
-          const unique = Math.random().toString(16).slice(2, 8); // 6-char random
-
-          cb(null, `${safeName}-${Date.now()}-${unique}${ext}`);
-        },
-      }),
-    }),
-  )
+  @ImageUpload('myfiles', { maxCount: 10, required: true })
   async addProductPictures(@UploadedFiles() files, @Body() mydata) {
     const filenames = files.map((file) => file.filename);
     mydata.filenames = filenames; // Assuming your service method expects an array of filenames
@@ -1514,35 +1330,9 @@ export class AdminController {
   // update product pictures
   @RequirePermissions(P.PRODUCTS_EDIT)
   @Post('/update-product-pictures')
-  @UseInterceptors(
-    FilesInterceptor('myfiles', 10, {
-      fileFilter: (req, file, cb) => {
-        if (file.mimetype.match(/^image\/(jpeg|png|gif|webp)$/)) {
-          //bug fix: before it was originalname and not working, now working
-          cb(null, true);
-        } else {
-          cb(new Error('Unsupported file type'), false);
-        }
-      },
-      storage: diskStorage({
-        destination: './uploads',
-        filename: (req, file, cb) => {
-          // take base name without extension
-          const baseName = file.originalname.replace(/\.[^/.]+$/, '');
-
-          // make it lowercase and replace spaces/special chars with '-'
-          const safeName = baseName.toLowerCase().replace(/[^a-z0-9]/g, '-');
-
-          const ext = extname(file.originalname);
-          const unique = Math.random().toString(16).slice(2, 8); // 6-char random
-
-          cb(null, `${safeName}-${Date.now()}-${unique}${ext}`);
-        },
-      }),
-    }),
-  )
+  @ImageUpload('myfiles', { maxCount: 10 })
   async updateProductPictures(@UploadedFiles() files, @Body() mydata) {
-    const filenames = files.map((file) => file.filename);
+    const filenames = (files || []).map((file) => file.filename);
     mydata.filenames = filenames;
     return this.adminService.updateProductPictures(mydata);
   }
@@ -1553,28 +1343,11 @@ export class AdminController {
   // another admin's profile (including their password) with no login at all.
   @StaffOnly()
   @Put('/updateProfile')
-  @UseInterceptors(
-    FileInterceptor('filename', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: function (req, file, cb) {
-          cb(null, file.originalname + '-' + Date.now());
-        },
-      }),
-    }),
-  )
+  @ImageUpload('filename', { required: true, maxBytes: 160000 })
   updateAdmin(
     @Req() req,
     @Body() myDto: AdminForm,
-    @UploadedFile(
-      new ParseFilePipe({
-        validators: [
-          new MaxFileSizeValidator({ maxSize: 160000 }),
-          new FileTypeValidator({ fileType: 'png|jpg|jpeg|' }),
-        ],
-      }),
-    )
-    file: Express.Multer.File,
+    @UploadedFile() file: Express.Multer.File,
   ) {
     return this.adminService.updateAdmin(myDto, req.user.email);
   }
@@ -1607,6 +1380,7 @@ export class AdminController {
   @Get('/getimage/*')
   getImages(@Req() req, @Res() res) {
     const filePath = req.params[0]; // gets the path after /getimage/
+    res.setHeader('Content-Security-Policy', UPLOAD_RESPONSE_CSP);
     res.sendFile(filePath, { root: './uploads' });
   }
 
