@@ -2641,6 +2641,32 @@ export class AdminService implements OnModuleInit {
     );
   }
 
+  // Turn the ELITE / REGULAR menu headings on or off for a sub-category.
+  async updateSubCategoryEliteSplit(id: number, isEnablePremium: unknown) {
+    if (typeof isEnablePremium !== 'boolean') {
+      throw new BadRequestException('isEnablePremium must be true or false.');
+    }
+    const sub = await this.subCategoryRepo.findOneBy({ id });
+    if (!sub) {
+      throw new NotFoundException(`Category with ID ${id} not found.`);
+    }
+    await this.subCategoryRepo.update(id, { isEnablePremium });
+    return { id, isEnablePremium };
+  }
+
+  // Put a product type under ELITE (true) or REGULAR (false) in the menu.
+  async updateProductTypeElite(id: number, isPremium: unknown) {
+    if (typeof isPremium !== 'boolean') {
+      throw new BadRequestException('isPremium must be true or false.');
+    }
+    const type = await this.subSubCategoryRepo.findOneBy({ id });
+    if (!type) {
+      throw new NotFoundException(`Product type with ID ${id} not found.`);
+    }
+    await this.subSubCategoryRepo.update(id, { isPremium });
+    return { id, isPremium };
+  }
+
   // update customized request
   async updateCustomReq(id: string, myDto: any) {
     // find existing records

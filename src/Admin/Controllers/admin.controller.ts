@@ -831,6 +831,27 @@ export class AdminController {
     await this.adminService.updateProductTypeName(id, myDto);
   }
 
+  // Menu grouping. A sub-category (e.g. "Winter") with the split on shows its
+  // product types under ELITE and REGULAR headings in the site menu; each
+  // product type is ELITE when isPremium is true, REGULAR otherwise.
+  @RequirePermissions(P.CATALOG_MANAGE)
+  @Put('update-sub-category-elite-split/:id')
+  updateSubCategoryEliteSplit(
+    @Param('id', ParseIntPipe) id: number,
+    @Body('isEnablePremium') isEnablePremium: unknown,
+  ) {
+    return this.adminService.updateSubCategoryEliteSplit(id, isEnablePremium);
+  }
+
+  @RequirePermissions(P.CATALOG_MANAGE)
+  @Put('update-product-type-elite/:id')
+  updateProductTypeElite(
+    @Param('id', ParseIntPipe) id: number,
+    @Body('isPremium') isPremium: unknown,
+  ) {
+    return this.adminService.updateProductTypeElite(id, isPremium);
+  }
+
   // update customization request
   @RequirePermissions(P.CUSTOMIZATIONS_MANAGE)
   @Put('update-customization-request/:id')
