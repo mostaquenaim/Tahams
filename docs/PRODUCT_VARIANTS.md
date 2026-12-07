@@ -68,12 +68,17 @@ restart succeeds. Browsing keeps working.
 Backend first, then frontend. The new backend still accepts everything the
 old frontend sends.
 
-1. **Before deploying**, on the production server, run the read-only check on
-   the *current* code. It is safe: READ ONLY transaction, does not boot the app.
+1. **Before restarting anything**, pull the new code on the production server
+   (the running backend keeps running the old build) and run the read-only
+   check from it. Only the new script can preview the migration. It is safe:
+   READ ONLY transaction, does not boot the app.
 
    ```
+   git pull
    npm run variants:check -- --csv recount.csv
    ```
+
+   (The old script only prints "Variant mirror ... OK" and ignores `--csv`.)
 
    It prints exactly what the migration will do: products, how many sizes
    differ between types (they take the lowest), products that will become sold
