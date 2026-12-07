@@ -62,6 +62,8 @@ import { AuditInterceptor } from "src/Rbac/audit.interceptor";
 import { StaffService } from "src/Rbac/staff.service";
 import { RbacController } from "src/Rbac/rbac.controller";
 import { DiscountController } from "../Controllers/discount.controller";
+import { AttributesController } from "../attributes/attributes.controller";
+import { AttributesService } from "../attributes/attributes.service";
 import { ProductDiscountService } from "../Services/product-discount.service";
 import { SiteSettingEntity } from "src/Global/Entities/site-setting.entity";
 import { SiteSettingsController } from "../site-settings/site-settings.controller";
@@ -146,10 +148,12 @@ import { CombineProductsService } from "../combine-products/combine-products.ser
         SiteSettingsController,
         PaymentMethodsController,
         CombineProductsController,
+        AttributesController,
     ],
     providers: [
         AdminService,
         ProductDiscountService,
+        AttributesService,
         JwtStrategy,
         OrderAccessGuard,
         CartOwnerGuard,

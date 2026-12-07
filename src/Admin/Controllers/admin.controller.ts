@@ -58,6 +58,7 @@ import {
   StaffOnly,
 } from 'src/Rbac/access.decorators';
 import { RbacService } from 'src/Rbac/rbac.service';
+import { AttributesService } from '../attributes/attributes.service';
 import {
   OWNER_ONLY_PERMISSIONS,
   P,
@@ -73,6 +74,7 @@ export class AdminController {
   constructor(
     private readonly adminService: AdminService,
     private readonly rbac: RbacService,
+    private readonly attributes: AttributesService,
   ) { }
 
   // Who am I, as far as the admin panel is concerned? Any logged-in user may
@@ -1080,8 +1082,9 @@ export class AdminController {
   @RequirePermissions(P.CATALOG_MANAGE)
   @Post('add-color')
   @UsePipes(ValidationPipe)
+  // Same rules as admin "Manage attributes" (src/Admin/attributes).
   createNewColor(@Body() myDto) {
-    return this.adminService.createNewColor(myDto);
+    return this.attributes.create('colors', { name: myDto?.name, colorCode: myDto?.colorCode });
   }
 
   // get all coupons
@@ -1264,8 +1267,10 @@ export class AdminController {
   // delete size by id
   @RequirePermissions(P.CATALOG_DELETE)
   @Delete('deleteSize/:id')
+  // Refused while a product uses the size (it used to delete it anyway,
+  // and its variants' stock with it).
   async deleteSizeById(@Param('id', ParseIntPipe) id: number) {
-    return this.adminService.deleteSizeById(id);
+    return this.attributes.remove('sizes', id);
   }
 
   // add new size
@@ -1273,7 +1278,7 @@ export class AdminController {
   @Post('add-size')
   @UsePipes(ValidationPipe)
   createNewSize(@Body() myDto) {
-    return this.adminService.createNewSize(myDto);
+    return this.attributes.create('sizes', { name: myDto?.name });
   }
 
   // add new fabric
@@ -1281,7 +1286,7 @@ export class AdminController {
   @Post('add-fabric')
   @UsePipes(ValidationPipe)
   createNewFabric(@Body() myDto) {
-    return this.adminService.createNewFabric(myDto);
+    return this.attributes.create('fabrics', { name: myDto?.name });
   }
 
   //add new product/create new product
