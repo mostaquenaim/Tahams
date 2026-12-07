@@ -338,19 +338,21 @@ describe('scenarios', () => {
   });
 
   it('multi-line order where only the SECOND line fails changes nothing at all', async () => {
+    // Different sizes: since phase 2 one size's stock is shared by every
+    // product type, so "Men S" and "Women S" would be the same stock.
     const p = await product([
       [men, 'S', 5],
-      [women, 'S', 2],
+      [women, 'M', 2],
     ]);
     const who = newShopper();
     const ok = await cartLine(p.slug, men, 'S', 1, who);
-    const tooMany = await cartLine(p.slug, women, 'S', 3, who);
+    const tooMany = await cartLine(p.slug, women, 'M', 3, who);
     await expectRefusedWithNoSideEffects(
       [ok, tooMany],
       409,
-      /only 2 .*\(size S\)/,
+      /only 2 .*\(size M\)/,
       {
-        pscIds: [p.stock['men:S'], p.stock['women:S']],
+        pscIds: [p.stock['men:S'], p.stock['women:M']],
         productIds: [p.id],
       },
     );
@@ -361,10 +363,13 @@ describe('scenarios', () => {
 
   it('multi-line order across two products where the second product fails changes nothing', async () => {
     const p1 = await product([[men, 'S', 5]]);
-    const p2 = await product([[men, 'S', 0]]);
+    const p2 = await product([[men, 'S', 1]]);
     const who = newShopper();
     const a = await cartLine(p1.slug, men, 'S', 2, who);
     const b = await cartLine(p2.slug, men, 'S', 1, who);
+    // someone else buys the last one while it sits in this cart
+    await placeOrder([await cartLine(p2.slug, men, 'S', 1, newShopper())]);
+    expect(await stockOf(p2.stock['men:S'])).toBe(0);
     await expectRefusedWithNoSideEffects([a, b], 409, /just sold out/, {
       pscIds: [p1.stock['men:S'], p2.stock['men:S']],
       productIds: [p1.id, p2.id],
@@ -377,9 +382,15 @@ describe('scenarios', () => {
 describe('edge cases', () => {
   it('ordering exactly what is left works and leaves 0; the next order is refused', async () => {
     const p = await product([[men, 'M', 3]]);
+    // in another cart before the stock ran out
+    const next = await cartLine(p.slug, men, 'M', 1, newShopper());
     await placeOrder([await cartLine(p.slug, men, 'M', 3, newShopper())]);
     expect(await stockOf(p.stock['men:M'])).toBe(0);
-    const next = await cartLine(p.slug, men, 'M', 1, newShopper());
+    // a sold-out size can't be added any more ...
+    await expect(cartLine(p.slug, men, 'M', 1, newShopper())).rejects.toThrow(
+      /sold out in that colour/,
+    );
+    // ... and the line added earlier is refused at checkout
     await expectRefusedWithNoSideEffects([next], 409, /just sold out/, {
       pscIds: [p.stock['men:M']],
       productIds: [p.id],
@@ -391,9 +402,27 @@ describe('edge cases', () => {
       [men, 'L', 5],
       [women, 'S', 2],
     ]);
+    // Stock is shared, but Women doesn't list L: refused at add-to-cart.
+    await expect(cartLine(p.slug, women, 'L', 1, newShopper())).rejects.toThrow(
+      /no longer available/,
+    );
+    expect(
+      await q(`SELECT count(*)::int n FROM cart WHERE "productId" = $1`, [p.id]),
+    ).toEqual([{ n: 0 }]);
+    expect(await stockOf(p.stock['men:L'])).toBe(5);
+  });
+
+  it("an open cart line whose type stopped listing the size is refused at checkout", async () => {
+    const p = await product([
+      [men, 'L', 5],
+      [women, 'L', 5],
+    ]);
     const cart = await cartLine(p.slug, women, 'L', 1, newShopper());
+    await q(`DELETE FROM product_size_category WHERE id = $1`, [
+      p.stock['women:L'],
+    ]);
     await expectRefusedWithNoSideEffects([cart], 409, /no longer available/, {
-      pscIds: [p.stock['men:L'], p.stock['women:S']],
+      pscIds: [p.stock['men:L']],
       productIds: [p.id],
     });
   });
@@ -585,13 +614,14 @@ describe('edge cases', () => {
     expect(await stockOf(p2.stock['men:M'])).toBe(4);
   });
 
-  it('a product with no stock rows at all is refused', async () => {
+  it('a product with no stock rows at all is refused (already at add-to-cart)', async () => {
     const p = await product([]);
-    const cart = await cartLine(p.slug, men, 'S', 1, newShopper());
-    await expectRefusedWithNoSideEffects([cart], 409, /no longer available/, {
-      pscIds: [],
-      productIds: [p.id],
-    });
+    await expect(cartLine(p.slug, men, 'S', 1, newShopper())).rejects.toThrow(
+      /no longer available/,
+    );
+    expect(
+      await q(`SELECT count(*)::int n FROM cart WHERE "productId" = $1`, [p.id]),
+    ).toEqual([{ n: 0 }]);
   });
 
   it('opposite-order concurrent orders on two shared rows do not deadlock', async () => {
@@ -648,9 +678,20 @@ describe('cart quantity check', () => {
   });
 
   it("refuses a size the category doesn't have", async () => {
-    const p = await product([[men, 'S', 3]]);
+    const p = await product([
+      [men, 'S', 3],
+      [women, 'S', 3],
+    ]);
     const who = newShopper();
+    // refused already when added
+    await expect(cartLine(p.slug, women, 'M', 1, who)).rejects.toThrow(
+      /no longer available/,
+    );
+    // a line added while Women still listed S, then S was dropped there
     const uid = await uniqueIdOf(await cartLine(p.slug, women, 'S', 1, who));
+    await q(`DELETE FROM product_size_category WHERE id = $1`, [
+      p.stock['women:S'],
+    ]);
     await expect(admin.updateCartQuantity(uid, who, 2)).rejects.toThrow(
       /no longer available/,
     );
@@ -838,22 +879,45 @@ describe('putting stock back', () => {
     expect(await stockOf(psc)).toBe(2);
   });
 
-  it('after the product was edited (stock rows recreated), stock goes to the new row', async () => {
-    const { p, order, psc } = await orderOf(3, 2);
-    await q(`DELETE FROM product_size_category WHERE id = $1`, [psc]);
-    const [fresh] = await q(
-      `INSERT INTO product_size_category ("productId", "categoryId", "sizeId", quantity) VALUES ($1, $2, $3, 5) RETURNING id`,
-      [p.id, men, size.S],
+  // Shared stock of one size of a product (phase 2: the variant).
+  const sizeStock = async (productId: number, sizeName: string) =>
+    (
+      await q(
+        `SELECT v.stock FROM product_variant v JOIN size s ON s.id = v."sizeId"
+          WHERE v."productId" = $1 AND s.name = $2 AND NOT v.retired`,
+        [productId, sizeName],
+      )
+    )[0]?.stock;
+  // The real admin edit form: it recreates every stock row.
+  const editStock = (productId: number, spec: any[]) =>
+    admin.updateProduct(
+      productId,
+      { catsInfo: JSON.stringify(spec), ifStock: 'true' },
+      undefined,
     );
+
+  it('after the product was edited (stock rows recreated), stock goes back to the same size', async () => {
+    const { p, order } = await orderOf(3, 2);
+    await editStock(p.id, [men, [size.S, 5]]);
+    expect(await sizeStock(p.id, 'S')).toBe(5);
     await cancel(order.trackingToken);
-    expect(await stockOf(fresh.id)).toBe(7);
+    expect(await sizeStock(p.id, 'S')).toBe(7);
+    // and the recreated row shows the same shared number
+    const [row] = await q(
+      `SELECT quantity FROM product_size_category WHERE "productId" = $1 AND "sizeId" = $2`,
+      [p.id, size.S],
+    );
+    expect(row.quantity).toBe(7);
   });
 
   it('if that size no longer exists, the cancel still works and nothing is put back', async () => {
-    const { cart, order, psc } = await orderOf(3, 2);
-    await q(`DELETE FROM product_size_category WHERE id = $1`, [psc]);
+    const { p, cart, order } = await orderOf(3, 2);
+    // The admin removes size S (only M is sold now): S is retired.
+    await editStock(p.id, [men, [size.M, 4]]);
     await expect(cancel(order.trackingToken)).resolves.toBeTruthy();
     expect(await restocked(cart)).toBe(0);
+    expect(await sizeStock(p.id, 'S')).toBeUndefined();
+    expect(await sizeStock(p.id, 'M')).toBe(4);
   });
 
   it('a product the admin marked out of stock (with stock left) stays that way after a cancel', async () => {

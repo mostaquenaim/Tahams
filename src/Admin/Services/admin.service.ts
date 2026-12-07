@@ -98,7 +98,25 @@ import {
 } from '../order-totals';
 import { BUILT_IN_ROLES } from 'src/Rbac/permissions';
 import { RbacService } from 'src/Rbac/rbac.service';
-import { VariantSyncService } from 'src/Variants/variant-sync.service';
+import {
+  updateReturning,
+  VariantStockService,
+} from 'src/Variants/variant-stock.service';
+import {
+  basePriceOf,
+  parseCatsInfo,
+  planVariantChanges,
+  stockFromLegacyForm,
+  toStock,
+  WantedVariant,
+} from 'src/Variants/variant-stock.plan';
+import {
+  FormError,
+  parseVariantForm,
+  sizeIdsOf,
+  VariantForm,
+} from 'src/Variants/product-form';
+import { refreshProductSummaries } from 'src/Variants/product-summary';
 
 const unlinkAsync = promisify(fs.unlink);
 
@@ -106,6 +124,9 @@ const unlinkAsync = promisify(fs.unlink);
 // all-carts page share the same shape)
 const CART_LIST_RELATIONS = [
   'product',
+  // the colour + size bought: its priceOverride is the line's base price
+  // (the cart page must show what checkout will charge)
+  'variant',
   'coupon',
   'customer',
   'category',
@@ -257,9 +278,9 @@ export class AdminService implements OnModuleInit {
     @InjectRepository(BlacklistToken)
     private blackListRepo: Repository<BlacklistToken>,
     private readonly rbac: RbacService,
-    // Product variants phase 1: keeps the shadow variant tables equal to
-    // product_size_category after every stock write. Its methods never throw.
-    private readonly variantSync: VariantSyncService,
+    // Product variants phase 2: stock lives on product_variant (colour x
+    // size), shared by every type; see docs/PRODUCT_VARIANTS.md.
+    private readonly variantStock: VariantStockService,
   ) {}
 
   // The user object returned by every login endpoint (and stored by the
@@ -1116,7 +1137,8 @@ export class AdminService implements OnModuleInit {
   // was already cancelled/returned, in which case that already happened
   // (putBackStock never puts a unit back twice).
   async deleteHistory(id: string) {
-    const deleted = await this.buyingHistoryRepo.manager.transaction(async (manager) => {
+    this.variantStock.assertReady();
+    return this.buyingHistoryRepo.manager.transaction(async (manager) => {
       const repo = manager.getRepository(this.buyingHistoryRepo.target);
       const historyEntry = await repo.findOneBy({ trackingToken: id });
 
@@ -1130,9 +1152,6 @@ export class AdminService implements OnModuleInit {
       await this.putBackWholeOrder(manager, historyEntry.id);
       return res;
     });
-    // After commit: mirror the stock just put back. Never throws.
-    await this.variantSync.syncProductsOfOrderSafely(deleted.id);
-    return deleted;
   }
 
   // delete carts
@@ -1952,13 +1971,19 @@ export class AdminService implements OnModuleInit {
     return this.cartRepo.find({
       where: { customer: { email } },
       relations: CART_LIST_RELATIONS,
+      // in the order they were added: without it Postgres returns a line
+      // just updated (quantity +/-) last, and the cart rows jump around
+      order: { id: 'ASC' },
     });
   }
 
   // every customer's cart, for the admin "All Carts" page (route is
   // JWT + admin guarded)
   async getAllCartsForAdmin() {
-    return this.cartRepo.find({ relations: CART_LIST_RELATIONS });
+    return this.cartRepo.find({
+      relations: CART_LIST_RELATIONS,
+      order: { id: 'ASC' },
+    });
   }
 
   // view all product
@@ -2363,8 +2388,11 @@ export class AdminService implements OnModuleInit {
     }
   }
 
-  // apply +/- stock deltas to a product's size/category rows, keyed by
-  // product_size_category id - never lets quantity go negative
+  // Old inventory page: +/- stock per product_size_category row (type x
+  // size). Stock is now shared by every type, so each row's change goes to
+  // its size's variant. Refused when it is ambiguous: two rows of the same
+  // size changed at once (they are the same stock now), or a product with
+  // several colours (the row can't say which colour).
   async updateProductStock(
     productId: number,
     stockChanges: Record<string, number>,
@@ -2373,13 +2401,16 @@ export class AdminService implements OnModuleInit {
     if (pscIds.length === 0) {
       return { updated: 0 };
     }
+    if (!pscIds.every(Number.isInteger)) {
+      throw new BadRequestException('Invalid stock row id.');
+    }
 
     // Scoping the lookup to this productId too means an id for a different
     // product can't sneak a stock change in under the wrong product's route.
     const pscs = await this.productSizeCategoryRepo.find({
       where: { id: In(pscIds), product: { id: productId } },
+      relations: ['size'],
     });
-
     if (pscs.length !== pscIds.length) {
       throw new NotFoundException(
         'One or more size/category rows were not found for this product.',
@@ -2387,30 +2418,107 @@ export class AdminService implements OnModuleInit {
     }
 
     const manager = this.productSizeCategoryRepo.manager;
-    const totalBefore = await this.stockTotal(manager, productId);
-
-    // Relative, in one statement per row: an order placed at the same
-    // moment isn't overwritten (this used to read, add, then save the
-    // absolute number).
-    for (const psc of pscs) {
-      const delta = Math.trunc(Number(stockChanges[psc.id]) || 0);
-      if (delta === 0) continue;
-      await manager.query(
-        `UPDATE product_size_category SET quantity = GREATEST(0, quantity + $1) WHERE id = $2`,
-        [delta, psc.id],
+    this.variantStock.assertReady();
+    await this.variantStock.ensureShared(manager, productId);
+    const variants = await this.variantStock.variantsOfProducts(manager, [
+      productId,
+    ]);
+    if (new Set(variants.map((v) => v.productColorId)).size > 1) {
+      throw new HttpException(
+        'This product has several colours. Change its stock on the product page, per colour.',
+        HttpStatus.CONFLICT,
       );
     }
 
-    // "In stock" label: off when nothing is left, back on when a sold-out
-    // product gets stock again (see cameBackInStock).
-    const totalAfter = await this.stockTotal(manager, productId);
-    if (totalAfter <= 0) {
-      await this.productRepo.update(productId, { ifStock: false });
-    } else if (cameBackInStock(totalBefore, totalAfter)) {
-      await this.productRepo.update(productId, { ifStock: true });
+    const perVariant = new Map<number, number>();
+    for (const psc of pscs) {
+      const delta = Math.trunc(Number(stockChanges[psc.id]) || 0);
+      if (delta === 0) continue;
+      const sizeId = psc.size?.id ?? null;
+      const v = variants.find((x) => x.sizeId === sizeId);
+      if (!v) {
+        throw new NotFoundException(
+          `Size ${psc.size?.name ?? '(none)'} is not sold for this product.`,
+        );
+      }
+      if (perVariant.has(v.id)) {
+        throw new BadRequestException(
+          `Size ${psc.size?.name ?? '(none)'}: stock is now shared by all product types, so change it once, not in each type.`,
+        );
+      }
+      perVariant.set(v.id, delta);
     }
-    await this.variantSync.syncProductSafely(productId);
-    return { updated: pscs.length };
+    return this.applyVariantStockChanges(productId, perVariant);
+  }
+
+  // +/- stock per variant of one product (new inventory page). Relative, in
+  // one statement per variant, never below 0, so an order placed at the same
+  // moment isn't undone.
+  async updateVariantStock(
+    productId: number,
+    changes: Record<string, number>,
+  ) {
+    const perVariant = new Map<number, number>();
+    for (const [rawId, rawDelta] of Object.entries(changes || {})) {
+      const id = Number(rawId);
+      const delta = Number(rawDelta);
+      if (!Number.isInteger(id) || !Number.isInteger(delta)) {
+        throw new BadRequestException('Stock changes must be whole numbers.');
+      }
+      if (delta !== 0) perVariant.set(id, delta);
+    }
+    return this.applyVariantStockChanges(productId, perVariant);
+  }
+
+  private async applyVariantStockChanges(
+    productId: number,
+    perVariant: Map<number, number>,
+  ) {
+    this.variantStock.assertReady();
+    if (perVariant.size === 0) return { updated: 0 };
+    return this.productRepo.manager.transaction(async (m) => {
+      const ids = [...perVariant.keys()].sort((a, b) => a - b);
+      // Lock order: variants (lowest id first), then stock rows, then the
+      // product - the same as checkout.
+      const locked = await m.query(
+        `SELECT id, retired FROM product_variant
+          WHERE id = ANY($1::int[]) AND "productId" = $2 AND "categoryId" IS NULL
+          ORDER BY id FOR UPDATE`,
+        [ids, productId],
+      );
+      if (locked.length !== ids.length) {
+        throw new NotFoundException(
+          'One or more sizes were not found for this product.',
+        );
+      }
+      if (locked.some((r) => r.retired)) {
+        throw new HttpException(
+          'One of these sizes is no longer sold. Reload the page.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      const totalBefore = await this.variantStock.stockTotal(m, productId);
+      for (const id of ids) {
+        await m.query(
+          `UPDATE product_variant SET stock = GREATEST(0, stock + $1), "updatedAt" = now() WHERE id = $2`,
+          [perVariant.get(id), id],
+        );
+      }
+      await this.variantStock.deriveStockRows(m, [productId]);
+      // "In stock" label: off when nothing is left, back on when a sold-out
+      // product gets stock again (see cameBackInStock).
+      const totalAfter = await this.variantStock.stockTotal(m, productId);
+      if (totalAfter <= 0) {
+        await m.query(`UPDATE product SET "ifStock" = false WHERE id = $1`, [
+          productId,
+        ]);
+      } else if (cameBackInStock(totalBefore, totalAfter)) {
+        await m.query(`UPDATE product SET "ifStock" = true WHERE id = $1`, [
+          productId,
+        ]);
+      }
+      return { updated: ids.length };
+    });
   }
 
   // get category by name
@@ -2604,6 +2712,10 @@ export class AdminService implements OnModuleInit {
         'pscs.category.category.category',
         'pscs.size',
       ],
+      // listings in the order they were entered: unordered, Postgres returns
+      // rows as stored, and a stock change rewrites (moves) them, which
+      // reshuffled the product page's sizes (S M L XL -> L XL M S)
+      order: { pscs: { id: 'ASC' } },
     });
   }
 
@@ -2847,8 +2959,8 @@ export class AdminService implements OnModuleInit {
     if (!Number.isInteger(requestId)) {
       throw new NotFoundException('Request not found.');
     }
-    let restockedCartId: number | null = null;
-    const approved = await this.returnRepo.manager.transaction(async (manager) => {
+    this.variantStock.assertReady();
+    return this.returnRepo.manager.transaction(async (manager) => {
       const returnRepo = manager.getRepository(this.returnRepo.target);
       // Lock the request, so two clicks at once can't both approve it.
       const [locked] = await manager.query(
@@ -2919,7 +3031,6 @@ export class AdminService implements OnModuleInit {
 
       const { amountRemoved } = await this.takeOffLine(manager, cart, units);
       await this.putBackStock(manager, [{ cartId, units }]);
-      restockedCartId = cartId;
       const deliveryFeeDropped = historyId
         ? await this.dropFeeIfNothingLeft(manager, historyId)
         : false;
@@ -2938,136 +3049,708 @@ export class AdminService implements OnModuleInit {
         deliveryFeeDropped,
       };
     });
-    // After commit: mirror the stock just put back. Never throws.
-    if (restockedCartId) {
-      await this.variantSync.syncProductsOfCartsSafely([restockedCartId]);
-    }
-    return approved;
   }
 
-  // update product
+  // update product (the old edit form: one colour, stock per type x size)
+  //
+  // Everything in ONE transaction: the product, where it is listed, and its
+  // stock. Stock is shared by every type now, so the per-type numbers are
+  // turned into one number per size (stockFromLegacyForm). A product with
+  // several colours can't be saved from this form - it would lose them.
+  // The old picture files are deleted only after the save committed.
   async updateProduct(id: number, updateProductDto: any, filename: any) {
-    const productObj = await this.productRepo.findOne({
-      where: { id },
-      relations: ['pscs', 'pscs.size', 'pscs.category'],
-    });
-
-    if (!productObj) {
+    this.variantStock.assertReady();
+    const productId = Number(id);
+    const exists = await this.productRepo.findOne({ where: { id: productId } });
+    if (!exists) {
       throw new NotFoundException(`Product with ID ${id} not found.`);
     }
-
-    // ✅ Update color
-    if (updateProductDto.colorCode) {
-      const color = await this.colorRepo.findOne({
-        where: { colorCode: updateProductDto.colorCode },
-      });
-      productObj.color = color;
+    let entries;
+    try {
+      entries = parseCatsInfo(updateProductDto.catsInfo);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
     }
 
-    updateProductDto.ifStock == 'true'
-      ? (updateProductDto.ifStock = true)
-      : (updateProductDto.ifStock = false);
-    // For the "In stock" label once the new stock rows are saved (below).
-    const ticked = updateProductDto.ifStock;
-    const wasInStock = !!productObj.ifStock;
-    const totalBefore = await this.stockTotal(
-      this.productSizeCategoryRepo.manager,
-      productObj.id,
-    );
+    const fields = this.productFields(updateProductDto);
+    const ticked =
+      updateProductDto.ifStock === true || updateProductDto.ifStock === 'true';
 
-    Object.assign(productObj, updateProductDto);
+    let newColor: ColorEntity | null | undefined;
+    if (updateProductDto.colorCode) {
+      newColor = await this.colorRepo.findOne({
+        where: { colorCode: updateProductDto.colorCode },
+      });
+    }
 
-    // ✅ If new file is uploaded
+    let thumbImage: string | undefined;
     if (filename) {
-      // Delete old image and thumbnail if exist
-      const oldImagePath = productObj.filename
-        ? path.join('uploads', productObj.filename)
-        : null;
-      const oldThumbPath = productObj.thumbImage
-        ? path.join('uploads', productObj.thumbImage)
-        : null;
+      thumbImage = await this.compressImage(filename.filename, 'thumb');
+    }
 
-      if (oldImagePath && fs.existsSync(oldImagePath)) {
-        await unlinkAsync(oldImagePath);
+    const oldFiles: string[] = [];
+    const saved = await this.productRepo.manager.transaction(async (m) => {
+      const product = await m.getRepository(ProductEntity).findOne({
+        where: { id: productId },
+        relations: ['color'],
+      });
+      if (!product) {
+        throw new NotFoundException(`Product with ID ${id} not found.`);
       }
+      const wasInStock = !!product.ifStock;
+      const colorId =
+        newColor !== undefined ? newColor?.id ?? null : product.color?.id ?? null;
 
-      if (oldThumbPath && fs.existsSync(oldThumbPath)) {
-        await unlinkAsync(oldThumbPath);
+      const totalBefore = await this.variantStock.stockTotal(m, productId);
+      await this.saveLegacyStock(m, productId, colorId, entries, false);
+      const totalAfter = await this.variantStock.stockTotal(m, productId);
+
+      if (filename) {
+        if (product.filename) oldFiles.push(path.join('uploads', product.filename));
+        if (product.thumbImage) oldFiles.push(path.join('uploads', product.thumbImage));
+        product.filename = filename.filename;
+        product.thumbImage = thumbImage;
       }
+      Object.assign(product, fields);
+      if (newColor !== undefined) product.color = newColor;
+      // "In stock" label: never on with 0 stock (see inStockAfterEdit).
+      product.ifStock = inStockAfterEdit({
+        ticked,
+        wasInStock,
+        totalBefore,
+        totalAfter,
+      });
+      const result = await m.getRepository(ProductEntity).save(product);
+      await this.refreshProductSummary(m, [productId]);
+      return result;
+    });
 
-      productObj.filename = filename.filename;
+    for (const f of oldFiles) {
+      if (fs.existsSync(f)) await unlinkAsync(f).catch(() => undefined);
+    }
+    return saved;
+  }
 
-      // add thumb image
-      productObj.thumbImage = await this.compressImage(
-        filename.filename,
-        'thumb',
+  // The old forms' stock and listings for a ONE-colour product, inside the
+  // caller's transaction:
+  //   - where it's listed: product_size_category rows = the (type, size)
+  //     pairs sent;
+  //   - its stock: one variant per size on its single colour, number from
+  //     stockFromLegacyForm; sizes no longer sent are retired;
+  //   - prices per size already set are kept.
+  // Lock order: variants, then stock rows (deriveStockRows), then the
+  // product row (saved by the caller afterwards) - same as checkout.
+  private async saveLegacyStock(
+    m: EntityManager,
+    productId: number,
+    colorId: number | null,
+    entries: ReturnType<typeof parseCatsInfo>,
+    isNew: boolean,
+  ) {
+    await this.assertCatalogIds(
+      m,
+      entries.map((e) => e.categoryId),
+      entries.map((e) => e.sizeId),
+    );
+    // No types at all is allowed (as before): the product then has no
+    // stock and isn't listed anywhere, so it can't be ordered.
+    // Stock still only in the old rows (product added straight into the
+    // database)? Convert it first, so "today's stock" below is the shared one.
+    await this.variantStock.ensureShared(m, productId);
+    await m.query(
+      `SELECT id FROM product_variant WHERE "productId" = $1 ORDER BY id FOR UPDATE`,
+      [productId],
+    );
+    const colours = await m.query(
+      `SELECT id FROM product_color WHERE "productId" = $1 AND NOT retired ORDER BY "sortOrder", id`,
+      [productId],
+    );
+    if (colours.length > 1) {
+      throw new HttpException(
+        'This product has several colours. Edit it on the new product page, which shows every colour.',
+        HttpStatus.CONFLICT,
+      );
+    }
+    let colorRowId: number;
+    if (colours.length) {
+      colorRowId = Number(colours[0].id);
+      await m.query(
+        `UPDATE product_color SET "colorId" = $1, "updatedAt" = now() WHERE id = $2`,
+        [colorId, colorRowId],
+      );
+    } else {
+      const [row] = await m.query(
+        `INSERT INTO product_color ("productId", "colorId", "sortOrder") VALUES ($1, $2, 0) RETURNING id`,
+        [productId, colorId],
+      );
+      colorRowId = Number(row.id);
+    }
+
+    const existing = (
+      await this.variantStock.variantsOfProducts(m, [productId], {
+        includeRetired: true,
+      })
+    ).filter((v) => v.productColorId === colorRowId);
+    const current = new Map<number | null, number>();
+    for (const v of existing) if (!v.retired) current.set(v.sizeId, v.stock);
+
+    const result = stockFromLegacyForm(entries, isNew ? null : current);
+    if (result.conflicts.length) {
+      const names = await this.sizeNames(result.conflicts.map((c) => c.sizeId));
+      throw new BadRequestException(
+        `Stock is now shared by every product type. Enter one number for ${result.conflicts
+          .map((c) => `size ${names.get(c.sizeId) ?? '(none)'} (you entered ${c.values.join(' and ')})`)
+          .join(', ')} in every type.`,
       );
     }
 
-    const savedProduct = await this.productRepo.save(productObj);
+    const priceOf = new Map(existing.map((v) => [v.sizeId, v.priceOverride]));
+    const wanted: WantedVariant[] = [...result.stock.entries()].map(
+      ([sizeId, stock]) => ({
+        productColorId: colorRowId,
+        sizeId,
+        stock,
+        priceOverride: priceOf.get(sizeId) ?? null,
+      }),
+    );
+    await this.applyVariantPlan(m, productId, existing, wanted);
 
-    // ✅ Category/size update
-    const catsInfoArray = JSON.parse(updateProductDto.catsInfo);
+    // Where the product is listed. Nothing references these rows by id
+    // (orders and stock use the variant), so replace them.
+    await m.query(`DELETE FROM product_size_category WHERE "productId" = $1`, [
+      productId,
+    ]);
+    for (const o of result.offered) {
+      await m.query(
+        `INSERT INTO product_size_category ("productId", "categoryId", "sizeId", quantity)
+         VALUES ($1, $2, $3, 0)`,
+        [productId, o.categoryId, o.sizeId],
+      );
+    }
+    await this.variantStock.deriveStockRows(m, [productId]);
+  }
 
-    const processedCatsInfo = [];
-    let previousCategory = null;
-
-    catsInfoArray.forEach((item) => {
-      if (!Array.isArray(item)) {
-        previousCategory = { categoryId: item, sizes: [] };
-        processedCatsInfo.push(previousCategory);
-      } else {
-        const size = { sizeId: item[0], quantity: item[1] || 0 };
-        previousCategory.sizes.push(size);
+  // Applies planVariantChanges. Variants must already be locked.
+  private async applyVariantPlan(
+    m: EntityManager,
+    productId: number,
+    existing: {
+      id: number;
+      productColorId: number;
+      sizeId: number | null;
+      stock: number;
+      retired: boolean;
+      priceOverride: number | null;
+    }[],
+    wanted: WantedVariant[],
+  ) {
+    let changes;
+    try {
+      changes = planVariantChanges(existing, wanted);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    // Retire first, so a revived/created row never meets a stale one.
+    for (const c of changes) {
+      if (c.kind === 'retire') {
+        await m.query(
+          `UPDATE product_variant SET retired = true, stock = 0, "updatedAt" = now() WHERE id = $1`,
+          [c.id],
+        );
       }
-    });
-
-    await this.productSizeCategoryRepo.delete({ product: productObj });
-
-    for (const item of processedCatsInfo) {
-      const catInfoItem = new ProductSizeCategoryEntity();
-      catInfoItem.product = productObj;
-      catInfoItem.category = await this.subSubCategoryRepo.findOne({
-        where: { id: item.categoryId },
-      });
-
-      if (item.sizes.length <= 0) {
-        await this.productSizeCategoryRepo.save(catInfoItem);
-      } else {
-        for (const sizeItem of item.sizes) {
-          const sizeObject = sizeItem.sizeId
-            ? await this.getSizeById(sizeItem.sizeId)
-            : null;
-
-          const newCatInfoItem = new ProductSizeCategoryEntity();
-          newCatInfoItem.product = productObj;
-          newCatInfoItem.category = catInfoItem.category;
-          newCatInfoItem.size = sizeObject;
-          newCatInfoItem.quantity = sizeItem.quantity;
-
-          await this.productSizeCategoryRepo.save(newCatInfoItem);
+    }
+    for (const c of changes) {
+      if (c.kind === 'create') {
+        await m.query(
+          `INSERT INTO product_variant ("productId", "productColorId", "sizeId", stock, "priceOverride")
+           VALUES ($1, $2, $3, $4, $5)`,
+          [productId, c.productColorId, c.sizeId, c.stock, c.priceOverride],
+        );
+      } else if (c.kind === 'update') {
+        const sets = [`retired = false`, `"priceOverride" = $2`, `"updatedAt" = now()`];
+        const params: any[] = [c.id, c.priceOverride];
+        if (c.stock !== undefined) {
+          params.push(c.stock);
+          sets.push(
+            c.relative
+              ? `stock = GREATEST(0, stock + $${params.length})`
+              : `stock = $${params.length}`,
+          );
         }
+        await m.query(
+          `UPDATE product_variant SET ${sets.join(', ')} WHERE id = $1`,
+          params,
+        );
+      }
+    }
+  }
+
+  // 400 instead of a database error for an unknown type or size id.
+  private async assertCatalogIds(
+    m: EntityManager,
+    categoryIds: number[],
+    sizeIds: (number | null)[],
+  ) {
+    const cats = [...new Set(categoryIds.filter((x) => x != null))];
+    if (cats.length) {
+      const found = await m.query(
+        `SELECT id FROM "sub-sub-category" WHERE id = ANY($1::int[])`,
+        [cats],
+      );
+      if (found.length !== cats.length) {
+        throw new BadRequestException('One of the product types no longer exists. Reload the page.');
+      }
+    }
+    const sizes = [...new Set(sizeIds.filter((x) => x != null))];
+    if (sizes.length) {
+      const found = await m.query(`SELECT id FROM size WHERE id = ANY($1::int[])`, [
+        sizes,
+      ]);
+      if (found.length !== sizes.length) {
+        throw new BadRequestException('One of the sizes no longer exists. Reload the page.');
+      }
+    }
+  }
+
+  private async sizeNames(ids: (number | null)[]) {
+    const real = ids.filter((x) => x != null);
+    const rows = real.length
+      ? await this.productRepo.manager.query(
+          `SELECT id, name FROM size WHERE id = ANY($1::int[])`,
+          [real],
+        )
+      : [];
+    return new Map<number | null, string>(
+      rows.map((r) => [Number(r.id), r.name] as [number, string]),
+    );
+  }
+
+  // Only the product's own columns may come from a product form.
+  private productFields(dto: any): Record<string, any> {
+    const allowed = [
+      'name',
+      'serialNo',
+      'note',
+      'purchaseDate',
+      'vatPercentage',
+      'discountPercentage',
+      'buyingPrice',
+      'sellingPrice',
+      'tags',
+      'description',
+      'longDescription',
+      'publishable',
+    ];
+    const fields: Record<string, any> = {};
+    for (const k of allowed) {
+      if (dto?.[k] !== undefined) fields[k] = dto[k];
+    }
+    if (fields.publishable !== undefined) {
+      fields.publishable =
+        fields.publishable === true || fields.publishable === 'true';
+    }
+    return fields;
+  }
+
+  /**
+   * The product rows' list summary (colour count and ids, price range; see
+   * src/Variants/product-summary.ts). Call at the END of a transaction that
+   * changed colours, size prices or the selling price (it writes the
+   * product row: lock order as everywhere).
+   */
+  async refreshProductSummary(m: EntityManager, productIds: number[]) {
+    await refreshProductSummaries(m, productIds);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* The new product form (phase 4): every colour and size in one form.  */
+  /* Old forms keep working through createNewProduct / updateProduct.    */
+  /* ------------------------------------------------------------------ */
+
+  // parseVariantForm with the size names in its messages; 400 on errors.
+  private async readVariantForm(raw: unknown): Promise<VariantForm> {
+    try {
+      return parseVariantForm(raw);
+    } catch (e) {
+      if (!(e instanceof FormError)) throw e;
+      const ids = [...e.message.matchAll(/\{size\}#(\d+)/g)].map((x) => Number(x[1]));
+      const names = await this.sizeNames(ids);
+      throw new BadRequestException(
+        e.message.replace(/\{size\}#(\d+)/g, (_, id) => names.get(Number(id)) ?? '?'),
+      );
+    }
+  }
+
+  async createProductWithVariants(dto: any, filename: string) {
+    this.variantStock.assertReady();
+    const form = await this.readVariantForm(dto?.variants);
+    const fields = this.productFields(dto);
+    for (const [k, label] of [
+      ['name', 'Name'],
+      ['serialNo', 'Serial number'],
+      ['description', 'Description'],
+    ]) {
+      if (!String(fields[k] ?? '').trim()) {
+        throw new BadRequestException(`${label} is required.`);
+      }
+    }
+    const thumbImage = await this.compressImage(filename, 'thumb');
+
+    const id = await this.productRepo.manager.transaction(async (m) => {
+      const repo = m.getRepository(ProductEntity);
+      // Same public id as the old form: name slug + next id.
+      const [last] = await repo.find({ order: { id: 'DESC' }, take: 1 });
+      const slug = String(fields.name)
+        .toLowerCase()
+        .replace(/\s+/g, '-')
+        .replace(/[^a-z0-9\-]/g, '');
+      const saved = await repo.save(
+        repo.create({
+          ...fields,
+          filename,
+          thumbImage,
+          productId: `${slug}-${last ? last.id + 1 : 1}`,
+          ifStock: false,
+        } as Partial<ProductEntity>),
+      );
+      const productId = (saved as any).id as number;
+      await this.saveVariantForm(m, productId, form, true);
+      // "In stock" on when it has stock (as the old form).
+      const total = await this.variantStock.stockTotal(m, productId);
+      if (total > 0) {
+        await m.query(`UPDATE product SET "ifStock" = true WHERE id = $1`, [productId]);
+      }
+      await this.refreshProductSummary(m, [productId]);
+      return productId;
+    });
+    return this.productWithVariantsById(id);
+  }
+
+  async updateProductWithVariants(id: number, dto: any, file?: Express.Multer.File) {
+    this.variantStock.assertReady();
+    const productId = Number(id);
+    const exists = await this.productRepo.findOne({ where: { id: productId } });
+    if (!exists) throw new NotFoundException(`Product with ID ${id} not found.`);
+    const form = await this.readVariantForm(dto?.variants);
+    const fields = this.productFields(dto);
+    const ticked = dto?.ifStock === true || dto?.ifStock === 'true';
+    const thumbImage = file ? await this.compressImage(file.filename, 'thumb') : undefined;
+
+    const oldFiles: string[] = [];
+    await this.productRepo.manager.transaction(async (m) => {
+      const repo = m.getRepository(ProductEntity);
+      const product = await repo.findOne({ where: { id: productId } });
+      if (!product) throw new NotFoundException(`Product with ID ${id} not found.`);
+      const wasInStock = !!product.ifStock;
+      const totalBefore = await this.variantStock.stockTotal(m, productId);
+      const firstColorId = await this.saveVariantForm(m, productId, form, false);
+      const totalAfter = await this.variantStock.stockTotal(m, productId);
+      if (file) {
+        if (product.filename) oldFiles.push(path.join('uploads', product.filename));
+        if (product.thumbImage) oldFiles.push(path.join('uploads', product.thumbImage));
+        product.filename = file.filename;
+        product.thumbImage = thumbImage;
+      }
+      Object.assign(product, fields);
+      // product.color = the first colour (saveVariantForm wrote it too).
+      product.color = (firstColorId === null ? null : { id: firstColorId }) as any;
+      product.ifStock = inStockAfterEdit({ ticked, wasInStock, totalBefore, totalAfter });
+      await repo.save(product);
+      await this.refreshProductSummary(m, [productId]);
+    });
+    for (const f of oldFiles) {
+      if (fs.existsSync(f)) await unlinkAsync(f).catch(() => undefined);
+    }
+    return this.productWithVariantsById(productId);
+  }
+
+  /**
+   * Save the form's colours, sizes, prices and listings, inside the
+   * caller's transaction. A colour or size left out is RETIRED (its
+   * variants stay for the order lines that point at them), a colour or
+   * size that comes back is revived. Returns the first colour's colorId.
+   * Lock order as everywhere: variants, then stock rows, then product.
+   */
+  private async saveVariantForm(
+    m: EntityManager,
+    productId: number,
+    form: VariantForm,
+    isNew: boolean,
+  ): Promise<number | null> {
+    await this.assertCatalogIds(
+      m,
+      form.types.map((t) => t.categoryId),
+      sizeIdsOf(form),
+    );
+    const colorIds = [
+      ...new Set(form.colours.map((c) => c.colorId).filter((c) => c !== null)),
+    ];
+    if (colorIds.length) {
+      const found = await m.query(`SELECT id FROM colors WHERE id = ANY($1::int[])`, [
+        colorIds,
+      ]);
+      if (found.length !== colorIds.length) {
+        throw new BadRequestException('One of the colours no longer exists. Reload the page.');
+      }
+    }
+    if (!isNew) await this.variantStock.ensureShared(m, productId);
+    await m.query(
+      `SELECT id FROM product_variant WHERE "productId" = $1 ORDER BY id FOR UPDATE`,
+      [productId],
+    );
+    const rows: { id: number; colorId: number | null }[] = (
+      await m.query(
+        `SELECT id, "colorId" FROM product_color WHERE "productId" = $1 ORDER BY id FOR UPDATE`,
+        [productId],
+      )
+    ).map((r) => ({
+      id: Number(r.id),
+      colorId: r.colorId == null ? null : Number(r.colorId),
+    }));
+
+    // Which colour row each form colour is: its id, else a row (also a
+    // retired one) with the same colour, else a new row.
+    const claimed = new Set<number>();
+    for (const c of form.colours) {
+      if (c.id === undefined) continue;
+      if (!rows.some((r) => r.id === c.id)) {
+        throw new BadRequestException(
+          'The colours of this product were changed meanwhile. Reload the page.',
+        );
+      }
+      claimed.add(c.id);
+    }
+    const rowIds: number[] = [];
+    for (const [i, c] of form.colours.entries()) {
+      let rowId = c.id;
+      if (rowId === undefined) {
+        const reuse = rows.find((r) => !claimed.has(r.id) && r.colorId === c.colorId);
+        if (reuse) {
+          rowId = reuse.id;
+        } else {
+          const [row] = await m.query(
+            `INSERT INTO product_color ("productId", "colorId", "sortOrder") VALUES ($1, $2, $3) RETURNING id`,
+            [productId, c.colorId, i],
+          );
+          rowId = Number(row.id);
+        }
+        claimed.add(rowId);
+      }
+      await m.query(
+        `UPDATE product_color SET "colorId" = $2, "sortOrder" = $3, retired = false, "updatedAt" = now()
+          WHERE id = $1`,
+        [rowId, c.colorId, i],
+      );
+      rowIds.push(rowId);
+    }
+    for (const r of rows) {
+      if (!claimed.has(r.id)) {
+        await m.query(
+          `UPDATE product_color SET retired = true, "updatedAt" = now() WHERE id = $1 AND NOT retired`,
+          [r.id],
+        );
       }
     }
 
-    // "In stock" label: never on with 0 stock (see inStockAfterEdit).
-    const inStock = inStockAfterEdit({
-      ticked,
-      wasInStock,
-      totalBefore,
-      totalAfter: await this.stockTotal(
-        this.productSizeCategoryRepo.manager,
-        productObj.id,
-      ),
+    // Variants: exactly the form's colour x size pairs; one price per size.
+    const existing = await this.variantStock.variantsOfProducts(m, [productId], {
+      includeRetired: true,
     });
-    if (inStock !== savedProduct.ifStock) {
-      await this.productRepo.update(productObj.id, { ifStock: inStock });
-      savedProduct.ifStock = inStock;
+    const wanted: WantedVariant[] = form.colours.flatMap((c, i) =>
+      c.sizes.map((s) => ({
+        productColorId: rowIds[i],
+        sizeId: s.sizeId,
+        stock: s.stock,
+        ...(!isNew && s.stockBefore !== undefined ? { stockBefore: s.stockBefore } : {}),
+        priceOverride: form.sizePrices.get(s.sizeId) ?? null,
+      })),
+    );
+    await this.applyVariantPlan(m, productId, existing, wanted);
+
+    // Where it's listed.
+    await m.query(`DELETE FROM product_size_category WHERE "productId" = $1`, [productId]);
+    for (const t of form.types) {
+      for (const sizeId of t.sizeIds) {
+        await m.query(
+          `INSERT INTO product_size_category ("productId", "categoryId", "sizeId", quantity)
+           VALUES ($1, $2, $3, 0)`,
+          [productId, t.categoryId, sizeId],
+        );
+      }
     }
+    await this.variantStock.deriveStockRows(m, [productId]);
+    const first = form.colours[0].colorId;
+    await m.query(`UPDATE product SET "colorId" = $2 WHERE id = $1`, [productId, first]);
+    return first;
+  }
 
-    await this.variantSync.syncProductSafely(savedProduct.id);
+  /**
+   * Colours, sizes, stock, prices and per-colour pictures of products, for
+   * the storefront and the admin form (retired colours and sizes left out).
+   * `price` is the size's own price, null = the product's selling price;
+   * `priceFrom`/`priceTo` are the base prices (before discount and VAT).
+   */
+  async variantInfoOf(productIds: number[]) {
+    const ids = [...new Set(productIds.map(Number))].filter(Number.isInteger);
+    const out = new Map<number, any>();
+    if (!ids.length) return out;
+    const m = this.productRepo.manager;
+    const colours = await m.query(
+      `SELECT pc.id, pc."productId", pc."colorId", pc."sortOrder", c.name, c."colorCode"
+         FROM product_color pc LEFT JOIN colors c ON c.id = pc."colorId"
+        WHERE pc."productId" = ANY($1::int[]) AND NOT pc.retired
+        ORDER BY pc."productId", pc."sortOrder", pc.id`,
+      [ids],
+    );
+    const variants = await m.query(
+      `SELECT v.id, v."productId", v."productColorId", v."sizeId", s.name AS size,
+              v.stock, v."priceOverride", p."sellingPrice"
+         FROM product_variant v
+         JOIN product p ON p.id = v."productId"
+         LEFT JOIN size s ON s.id = v."sizeId"
+        WHERE v."productId" = ANY($1::int[]) AND v."categoryId" IS NULL AND NOT v.retired
+        ORDER BY v."sizeId" NULLS FIRST, v.id`,
+      [ids],
+    );
+    const pictures = await m.query(
+      `SELECT id, "productId", "productColorId", filename, thumb, "sortOrder"
+         FROM "product-pictures"
+        WHERE "productId" = ANY($1::int[]) AND "productColorId" IS NOT NULL
+        ORDER BY "sortOrder", id`,
+      [ids],
+    );
+    for (const id of ids) {
+      out.set(id, { colours: [], sizePrices: [], priceFrom: null, priceTo: null });
+    }
+    const colourById = new Map<number, any>();
+    for (const c of colours) {
+      const entry = {
+        id: Number(c.id),
+        colorId: c.colorId == null ? null : Number(c.colorId),
+        name: c.name ?? null,
+        colorCode: c.colorCode ?? null,
+        sortOrder: Number(c.sortOrder),
+        pictures: [],
+        sizes: [],
+      };
+      colourById.set(entry.id, entry);
+      out.get(Number(c.productId)).colours.push(entry);
+    }
+    for (const p of pictures) {
+      colourById.get(Number(p.productColorId))?.pictures.push({
+        id: Number(p.id),
+        filename: p.filename,
+        thumb: p.thumb,
+        sortOrder: Number(p.sortOrder),
+      });
+    }
+    for (const v of variants) {
+      const colour = colourById.get(Number(v.productColorId));
+      if (!colour) continue;
+      const price = v.priceOverride == null ? null : Number(v.priceOverride);
+      colour.sizes.push({
+        variantId: Number(v.id),
+        sizeId: v.sizeId == null ? null : Number(v.sizeId),
+        size: v.size ?? null,
+        stock: Number(v.stock) || 0,
+        price,
+      });
+      const info = out.get(Number(v.productId));
+      const sizeId = v.sizeId == null ? null : Number(v.sizeId);
+      if (!info.sizePrices.some((x) => x.sizeId === sizeId)) {
+        info.sizePrices.push({ sizeId, size: v.size ?? null, price });
+      }
+      const base = basePriceOf(Number(v.sellingPrice) || 0, price);
+      info.priceFrom = info.priceFrom === null ? base : Math.min(info.priceFrom, base);
+      info.priceTo = info.priceTo === null ? base : Math.max(info.priceTo, base);
+    }
+    return out;
+  }
 
-    return savedProduct;
+  /** get-product-by-id: the product as before, plus its colours and sizes. */
+  async getProductDetails(slug: string) {
+    const product = await this.getProductById(slug);
+    if (!product) return product;
+    const info = (await this.variantInfoOf([product.id])).get(product.id);
+    // productPictures stays the product's own photos (shown for every
+    // colour without photos of its own); colour photos are in colours[].
+    const colourPics = new Set(
+      (
+        await this.productRepo.manager.query(
+          `SELECT id FROM "product-pictures" WHERE "productId" = $1 AND "productColorId" IS NOT NULL`,
+          [product.id],
+        )
+      ).map((r) => Number(r.id)),
+    );
+    if (colourPics.size && Array.isArray(product.productPictures)) {
+      product.productPictures = product.productPictures.filter(
+        (p) => !colourPics.has(Number(p.id)),
+      );
+    }
+    return Object.assign(product, info);
+  }
+
+  private async productWithVariantsById(id: number) {
+    const product = await this.productRepo.findOne({
+      where: { id },
+      relations: ['color', 'productPictures'],
+    });
+    if (!product) return product;
+    return Object.assign(product, (await this.variantInfoOf([id])).get(id));
+  }
+
+  /** Photos for one colour of a product (null = the product's own). */
+  async addProductPicturesFor(
+    productId: number,
+    productColorId: number | null,
+    filenames: string[],
+  ) {
+    const product = await this.productRepo.findOne({ where: { id: productId } });
+    if (!product) throw new NotFoundException('Product not found.');
+    if (productColorId !== null) {
+      const [row] = await this.productRepo.manager.query(
+        `SELECT id FROM product_color WHERE id = $1 AND "productId" = $2 AND NOT retired`,
+        [productColorId, productId],
+      );
+      if (!row) throw new BadRequestException('That colour is not part of this product. Reload the page.');
+    }
+    const [{ next }] = await this.productRepo.manager.query(
+      `SELECT COALESCE(MAX("sortOrder") + 1, 0)::int AS next FROM "product-pictures"
+        WHERE "productId" = $1 AND "productColorId" IS NOT DISTINCT FROM $2::int`,
+      [productId, productColorId],
+    );
+    const saved = [];
+    for (const [i, filename] of filenames.entries()) {
+      const pic = this.productPicRepo.create({
+        filename,
+        product,
+        productColor: productColorId === null ? null : ({ id: productColorId } as any),
+        sortOrder: Number(next) + i,
+        thumb: await this.compressImage(filename, 'side-thumb'),
+      });
+      saved.push(await this.productPicRepo.save(pic));
+    }
+    return saved.map((p) => ({
+      id: p.id,
+      filename: p.filename,
+      thumb: p.thumb,
+      sortOrder: p.sortOrder,
+      productColorId,
+    }));
+  }
+
+  async deleteProductPicture(productId: number, pictureId: number) {
+    const [pic] = await this.productRepo.manager.query(
+      `SELECT id, filename, thumb FROM "product-pictures" WHERE id = $1 AND "productId" = $2`,
+      [pictureId, productId],
+    );
+    if (!pic) throw new NotFoundException('Picture not found.');
+    await this.productPicRepo.delete(pictureId);
+    for (const f of [pic.filename, pic.thumb]) {
+      const p = f ? path.join('uploads', f) : null;
+      if (p && fs.existsSync(p)) await unlinkAsync(p).catch(() => undefined);
+    }
+    return { deleted: pictureId };
   }
 
   // shuffle category serial
@@ -3142,8 +3825,7 @@ export class AdminService implements OnModuleInit {
   // Cancelled and Returned are final: the stock has gone back, so the order
   // can't move on to another status (the admin timeline already blocks this).
   async updateBuyingHistoryStatusByToken(token: string, updates: any) {
-    let restockedOrderId: number | null = null;
-    const updated = await this.buyingHistoryRepo.manager.transaction(async (manager) => {
+    return this.buyingHistoryRepo.manager.transaction(async (manager) => {
       const repo = manager.getRepository(this.buyingHistoryRepo.target);
       const found = await repo.findOne({
         where: { trackingToken: token },
@@ -3179,8 +3861,10 @@ export class AdminService implements OnModuleInit {
         saved.returnDate ||
         AdminService.isFinalStatusName(saved.deliveryStatus?.name)
       ) {
+        // Inside the transaction: if stock can't be changed right now, the
+        // status change rolls back too.
+        this.variantStock.assertReady();
         await this.putBackWholeOrder(manager, saved.id);
-        restockedOrderId = saved.id;
         // putBackWholeOrder locked every line, so these updates are safe.
         await this.clearWholeOrder(manager, saved.id);
         const [fee] = await manager.query(
@@ -3195,11 +3879,6 @@ export class AdminService implements OnModuleInit {
       }
       return saved;
     });
-    // After commit: mirror the stock just put back. Never throws.
-    if (restockedOrderId) {
-      await this.variantSync.syncProductsOfOrderSafely(restockedOrderId);
-    }
-    return updated;
   }
 
   private async applyStatusUpdate(history, updates: any, repo) {
@@ -3692,6 +4371,8 @@ export class AdminService implements OnModuleInit {
       femaleSize: cart.femaleSize,
       Quantity: cart.Quantity,
       ProductName: cart.ProductName,
+      // colour bought (null on lines added before colours were saved)
+      colorName: cart.colorName ?? null,
       created_at: cart.created_at,
       isBought: cart.isBought,
       totalPrice: cart.totalPrice,
@@ -3862,6 +4543,7 @@ export class AdminService implements OnModuleInit {
         : 'Order created.',
     };
 
+    this.variantStock.assertReady();
     const savedBuy = await this.buyingHistoryRepo.manager.transaction(
       async (manager) => {
         const newBuy = manager
@@ -3872,9 +4554,6 @@ export class AdminService implements OnModuleInit {
         return saved;
       },
     );
-    // After commit: mirror the stock just deducted. Never throws, so the
-    // order response is unaffected.
-    await this.variantSync.syncProductsOfCartsSafely(cartIds);
     return savedBuy;
   }
 
@@ -4026,45 +4705,25 @@ export class AdminService implements OnModuleInit {
     }
   }
 
-  // The stock row (product_size_category) a cart line sells from.
-  //
-  // Explicit IS NULL matching: TypeORM silently DROPS null/undefined
-  // conditions, so the old `getSizeByName(cart.size)` returned the first size
-  // in the table ("S") for a line with no size, and `category: cart.category`
-  // matched any category when the line had none.
-  //   - no size on the line    -> the row whose size IS NULL (product has no sizes)
-  //   - no category on the line -> any category, as before (kept lenient on
-  //     purpose: the storefront always sends one; see scripts/stock-check.ts)
-  // Duplicate rows for one key: the lowest id, so the choice is stable.
-  private async findStockRow(
+  // The variant (colour + size) a cart line sells from: the one it was added
+  // with, or for older lines the product's variant of that size (see
+  // VariantStockService.variantForLine). Stock is shared by every product
+  // type. When SELLING (forSale), the line's type must still list that
+  // size, as before; putting stock back doesn't ask.
+  private variantOfLine(
     manager: EntityManager,
-    productId: number,
-    categoryId: number | null | undefined,
-    sizeName: unknown,
-  ): Promise<ProductSizeCategoryEntity | null> {
-    const name = normalizeSizeName(sizeName);
-    const qb = manager
-      .getRepository(ProductSizeCategoryEntity)
-      .createQueryBuilder('psc')
-      .leftJoin('psc.size', 'size')
-      .where('"psc"."productId" = :productId', { productId });
-    if (categoryId != null) {
-      qb.andWhere('"psc"."categoryId" = :categoryId', { categoryId });
-    }
-    if (name === null) qb.andWhere('"psc"."sizeId" IS NULL');
-    else qb.andWhere('size.name = :name', { name });
-    return qb.orderBy('psc.id', 'ASC').getOne();
-  }
-
-  private async stockTotal(
-    manager: EntityManager,
-    productId: number,
-  ): Promise<number> {
-    const [r] = await manager.query(
-      `SELECT COALESCE(SUM(quantity), 0)::int AS n FROM product_size_category WHERE "productId" = $1`,
-      [productId],
+    cart: CartsEntity,
+    forSale = false,
+  ) {
+    return this.variantStock.variantForLine(
+      manager,
+      {
+        variantId: (cart as any).variant?.id ?? null,
+        productId: cart.product.id,
+        size: cart.size,
+      },
+      forSale ? cart.category?.id ?? null : undefined,
     );
-    return Number(r?.n) || 0;
   }
 
   // Puts order lines' units back in stock (cancel, return, order deleted,
@@ -4075,11 +4734,13 @@ export class AdminService implements OnModuleInit {
   //     are locked first, so two admins clicking at once can't double it.
   //   - Lines ordered before stockTakenQuantity existed are skipped: the old
   //     checkout sometimes sold without taking stock.
-  //   - The stock row is looked up again by product + category + size,
-  //     because editing a product deletes and recreates its stock rows. If
-  //     that size no longer exists, nothing is put back for it.
-  //   - Lock order matches checkout (lines, then stock rows lowest id first,
-  //     then products lowest id first), so this can't deadlock with it.
+  //   - Units go back to the line's variant (colour + size). A variant the
+  //     admin has since retired (size or colour removed) is not sold any
+  //     more, so nothing is put back for it; the same as the old rule "if
+  //     that size no longer exists, nothing is put back".
+  //   - Lock order matches checkout (lines, then variants lowest id first,
+  //     then stock rows, then products lowest id first), so this can't
+  //     deadlock with it.
   //   - "In stock" comes back on for a product that had sold out.
   //
   // Returns the units put back per cart id.
@@ -4097,7 +4758,7 @@ export class AdminService implements OnModuleInit {
     );
     const carts = await manager.getRepository(CartsEntity).find({
       where: { id: In(ids) },
-      relations: ['product', 'category'],
+      relations: ['product', 'variant'],
       order: { id: 'ASC' },
     });
 
@@ -4116,22 +4777,17 @@ export class AdminService implements OnModuleInit {
         w?.units ?? 0,
       );
       if (n <= 0 || !cart.product) continue;
-      const row = await this.findStockRow(
-        manager,
-        cart.product.id,
-        cart.category?.id,
-        cart.size,
-      );
-      if (!row) {
+      const v = await this.variantOfLine(manager, cart);
+      if (!v || v.retired) {
         console.warn(
-          `Stock not put back for cart ${cart.id}: product ${cart.product.id} no longer has this size/category.`,
+          `Stock not put back for cart ${cart.id}: product ${cart.product.id} no longer sells this size/colour.`,
         );
         continue;
       }
       plan.push({
         cartId: cart.id,
         productId: cart.product.id,
-        stockRowId: row.id,
+        stockRowId: v.id,
         quantity: n,
         label: '',
       });
@@ -4141,14 +4797,16 @@ export class AdminService implements OnModuleInit {
     const productIds = uniqueSortedIds(plan.map((p) => p.productId));
     const before = new Map<number, number>();
     for (const id of productIds)
-      before.set(id, await this.stockTotal(manager, id));
+      before.set(id, await this.variantStock.stockTotal(manager, id));
 
+    // totalPerStockRow: one statement per variant, lowest id first.
     for (const row of totalPerStockRow(plan)) {
       await manager.query(
-        `UPDATE product_size_category SET quantity = quantity + $1 WHERE id = $2`,
+        `UPDATE product_variant SET stock = stock + $1, "updatedAt" = now() WHERE id = $2`,
         [row.quantity, row.stockRowId],
       );
     }
+    await this.variantStock.deriveStockRows(manager, productIds);
     for (const p of plan) {
       await manager.query(
         `UPDATE cart SET "restockedQuantity" = "restockedQuantity" + $1 WHERE id = $2`,
@@ -4157,7 +4815,12 @@ export class AdminService implements OnModuleInit {
       putBack.set(p.cartId, p.quantity);
     }
     for (const id of productIds) {
-      if (cameBackInStock(before.get(id), await this.stockTotal(manager, id))) {
+      if (
+        cameBackInStock(
+          before.get(id),
+          await this.variantStock.stockTotal(manager, id),
+        )
+      ) {
         await manager.query(
           `UPDATE product SET "ifStock" = true WHERE id = $1`,
           [id],
@@ -4311,19 +4974,26 @@ export class AdminService implements OnModuleInit {
   // 1. Each cart is claimed with a conditional update (isBought false ->
   //    true), so a cart already in an order - or claimed by a concurrent
   //    request - is rejected.
-  // 2. Every line must have a stock row; quantity 0 = sold out.
-  // 3. Stock is checked and deducted in ONE statement per stock row
-  //    (UPDATE ... WHERE quantity >= wanted), using the TOTAL of all lines
-  //    for that row. The row lock is held until commit, so two orders for
-  //    the last unit can't both succeed. Rows are locked lowest id first so
-  //    two orders sharing rows can't deadlock.
+  // 2. Every line must have a sellable variant (colour + size); stock 0 =
+  //    sold out. Stock is shared by every product type.
+  // 3. Stock is checked and deducted in ONE statement per variant
+  //    (UPDATE ... WHERE stock >= wanted), using the TOTAL of all lines for
+  //    that variant. The row lock is held until commit, so two orders for
+  //    the last unit can't both succeed. Variants are locked lowest id first
+  //    so two orders sharing them can't deadlock.
+  // 4. The line is priced from its variant: the size's price if it has one,
+  //    else the product's selling price; discount and VAT from the product.
   async createNewCartObject(buy, cartsData, manager) {
     const cartRepo = manager.getRepository(this.cartRepo.target);
     const productRepo = manager.getRepository(this.productRepo.target);
 
-    // ---- 1 + 2: claim every line and find its stock row ----------------
-    const lines: { cart: CartsEntity; stockRowId: number; label: string }[] =
-      [];
+    // ---- 1 + 2: claim every line and find its variant -------------------
+    const lines: {
+      cart: CartsEntity;
+      stockRowId: number;
+      label: string;
+      priceOverride: number | null;
+    }[] = [];
     // Unique and lowest id first: a repeated id is one line, not a 409, and
     // every order claims its carts in the same order.
     for (const cartDataId of uniqueSortedIds(cartsData)) {
@@ -4340,7 +5010,7 @@ export class AdminService implements OnModuleInit {
 
       const cart = await cartRepo.findOne({
         where: { id: cartDataId },
-        relations: ['product', 'category'],
+        relations: ['product', 'category', 'variant'],
       });
       const label = lineLabel(
         cart?.ProductName || cart?.product?.name || 'This item',
@@ -4362,22 +5032,22 @@ export class AdminService implements OnModuleInit {
         throw new HttpException(tooManyMessage(label), HttpStatus.BAD_REQUEST);
       }
 
-      const stockRow = await this.findStockRow(
-        manager,
-        cart.product.id,
-        cart.category?.id,
-        cart.size,
-      );
-      if (!stockRow) {
+      const variant = await this.variantOfLine(manager, cart, true);
+      if (!variant || variant.retired) {
         throw new HttpException(
           noLongerAvailableMessage(label),
           HttpStatus.CONFLICT,
         );
       }
-      lines.push({ cart, stockRowId: stockRow.id, label });
+      lines.push({
+        cart,
+        stockRowId: variant.id,
+        label,
+        priceOverride: variant.priceOverride,
+      });
     }
 
-    // ---- 3: check + deduct atomically, per stock row --------------------
+    // ---- 3: check + deduct atomically, per variant ----------------------
     for (const row of totalPerStockRow(
       lines.map((l) => ({
         stockRowId: l.stockRowId,
@@ -4385,29 +5055,37 @@ export class AdminService implements OnModuleInit {
         label: l.label,
       })),
     )) {
-      const res = await manager
-        .createQueryBuilder()
-        .update(ProductSizeCategoryEntity)
-        .set({ quantity: () => '"quantity" - :wanted' })
-        .where('id = :id AND "quantity" >= :wanted', {
-          id: row.stockRowId,
-          wanted: row.quantity,
-        })
-        .execute();
-      if (!res.affected) {
-        const left = await manager
-          .getRepository(ProductSizeCategoryEntity)
-          .findOne({ where: { id: row.stockRowId } });
+      const res = await updateReturning(manager,
+        `UPDATE product_variant SET stock = stock - $1, "updatedAt" = now()
+          WHERE id = $2 AND stock >= $1 AND NOT retired
+          RETURNING id`,
+        [row.quantity, row.stockRowId],
+      );
+      if (!res.length) {
+        const [left] = await manager.query(
+          `SELECT stock, retired FROM product_variant WHERE id = $1`,
+          [row.stockRowId],
+        );
+        if (!left || left.retired) {
+          throw new HttpException(
+            noLongerAvailableMessage(row.label),
+            HttpStatus.CONFLICT,
+          );
+        }
         throw new HttpException(
           notEnoughStockMessage(
             row.label,
-            Number(left?.quantity) || 0,
+            Number(left?.stock) || 0,
             row.quantity,
           ),
           HttpStatus.CONFLICT,
         );
       }
     }
+
+    // ---- the old rows show the new shared numbers -----------------------
+    const productIds = uniqueSortedIds(lines.map((l) => l.cart.product.id));
+    await this.variantStock.deriveStockRows(manager, productIds);
 
     // ---- sales count: +1 per line, products locked lowest id first ------
     // increment() is a single UPDATE, so two orders at once can't lose a count.
@@ -4418,23 +5096,29 @@ export class AdminService implements OnModuleInit {
     }
 
     // ---- "In stock" label: off for every product that just sold out -----
-    // Only rows this order already locked above, so no new lock order.
+    // Only product rows, after the variants and stock rows: same lock order.
     await manager.query(
       `UPDATE product p SET "ifStock" = false
         WHERE p.id = ANY($1::int[]) AND p."ifStock" = true
-          AND NOT EXISTS (SELECT 1 FROM product_size_category psc
-                           WHERE psc."productId" = p.id AND psc.quantity > 0)`,
-      [uniqueSortedIds(lines.map((l) => l.cart.product.id))],
+          AND NOT EXISTS (SELECT 1 FROM product_variant v
+                           WHERE v."productId" = p.id AND v."categoryId" IS NULL
+                             AND NOT v.retired AND v.stock > 0)`,
+      [productIds],
     );
 
     // ---- attach every line to the order ---------------------------------
     let attached = 0;
-    for (const { cart } of lines) {
+    for (const { cart, stockRowId, priceOverride } of lines) {
       cart.isBought = true;
       // What this line took, so a cancel/return can put exactly that back.
       cart.stockTakenQuantity = Number(cart.Quantity);
       cart.restockedQuantity = 0;
-      const unit = unitPriceOf(cart.product);
+      // Linked to the variant it took stock from (older lines had none).
+      cart.variant = { id: stockRowId } as any;
+      const unit = unitPriceOf({
+        ...cart.product,
+        sellingPrice: basePriceOf(cart.product.sellingPrice, priceOverride),
+      });
       cart.totalPrice = Math.ceil(unit * cart.Quantity);
       // The line as ordered, kept when items are later cancelled/returned.
       cart.unitPrice = unit;
@@ -4472,37 +5156,32 @@ export class AdminService implements OnModuleInit {
 
     const cart = await this.cartRepo.findOne({
       where: { uniqueId, isBought: false, customer: { email } },
-      relations: ['product', 'category'],
+      relations: ['product', 'category', 'variant'],
     });
     if (!cart) {
       throw new NotFoundException('Cart item not found.');
     }
 
     // Don't let the cart hold more than is in stock (0 = sold out). Same
-    // stock row as the order will use. Advisory only: the order re-checks
+    // variant as the order will use. Advisory only: the order re-checks
     // atomically, since stock can change between now and checkout.
     const label = lineLabel(
       cart.ProductName || cart.product?.name || 'This item',
       normalizeSizeName(cart.size),
     );
-    const stock = cart.product
-      ? await this.findStockRow(
-          this.productSizeCategoryRepo.manager,
-          cart.product.id,
-          cart.category?.id,
-          cart.size,
-        )
+    const variant = cart.product
+      ? await this.variantOfLine(this.cartRepo.manager, cart, true)
       : null;
-    if (!stock) {
+    if (!variant || variant.retired) {
       throw new HttpException(
         noLongerAvailableMessage(label),
         HttpStatus.CONFLICT,
       );
     }
-    if (qty > stock.quantity) {
+    if (qty > variant.stock) {
       throw new HttpException(
-        stock.quantity > 0
-          ? `Only ${stock.quantity} left in stock.`
+        variant.stock > 0
+          ? `Only ${variant.stock} left in stock.`
           : `Sorry, ${label} is sold out.`,
         HttpStatus.CONFLICT,
       );
@@ -4526,7 +5205,35 @@ export class AdminService implements OnModuleInit {
     if (Number(myDto.Quantity) > MAX_LINE_QUANTITY) {
       throw new HttpException(tooManyMessage(), HttpStatus.BAD_REQUEST);
     }
+    this.variantStock.assertReady();
     const selectedProduct = await this.getProductById(myDto.productId);
+    if (!selectedProduct) {
+      throw new NotFoundException(
+        'Sorry, this product is no longer available. Please refresh the page.',
+      );
+    }
+    // The colour + size being bought. The new storefront sends variantId;
+    // pages cached before it (and the old one) send the size name and the
+    // product's colour, which still works for products with one colour.
+    const variant = await this.variantStock.variantForNewLine(
+      this.cartRepo.manager,
+      selectedProduct.id,
+      {
+        variantId: myDto?.variantId,
+        colorId: myDto?.colorId,
+        size: myDto?.size,
+        categoryId: myDto?.category,
+      },
+    );
+    // A sold-out colour and size can't be added (checkout would refuse it
+    // anyway; this says so at once). More than the stock is left to the
+    // product page and checkout: a cart doesn't hold stock.
+    if (!(Number(variant.stock) > 0)) {
+      throw new HttpException(
+        'Sorry, this size is sold out in that colour.',
+        HttpStatus.CONFLICT,
+      );
+    }
     const category =
       myDto?.category && (await this.getSubSubCategoryById(myDto.category));
 
@@ -4542,26 +5249,36 @@ export class AdminService implements OnModuleInit {
 
     const coupon =
       myDto?.couponId && (await this.getCouponById(myDto?.couponId));
-    const selectedColor = await this.getColorById(myDto.colorId);
 
     // Only the fields a shopper chooses. This used to copy the whole request
     // body onto the row, so a request could set id (overwrite someone else's
     // cart), isBought/history (attach a line to an existing order),
     // totalPrice, or the stock bookkeeping that cancel/return trusts.
+    // Colour and size come from the variant, not from the request.
     const newCart = this.cartRepo.create({
       product: selectedProduct,
       category: category || undefined,
       customer,
       coupon: coupon || undefined,
       uniqueId: uuidv4(),
-      ProductName: selectedColor.name + ' ' + selectedProduct.name,
+      ProductName: [variant.colorName, selectedProduct.name]
+        .filter(Boolean)
+        .join(' '),
+      colorName: variant.colorName,
+      variant: { id: variant.id } as any,
       Quantity: Number(myDto.Quantity),
-      size: myDto.size,
+      size: variant.sizeName ?? undefined,
       maleSize: myDto.maleSize,
       femaleSize: myDto.femaleSize,
     });
 
     const savedProduct = await this.cartRepo.save(newCart);
+    // The size's own price, so a page using this line (buy-now) shows what
+    // checkout charges (same shape as the cart listing's `variant`).
+    (savedProduct as any).variant = {
+      id: variant.id,
+      priceOverride: variant.priceOverride,
+    };
     return savedProduct;
   }
 
@@ -4626,93 +5343,57 @@ export class AdminService implements OnModuleInit {
     };
   }
 
-  // create new product
+  // create new product (the old add form: one colour, stock per type x size)
+  // Product, listings and stock are saved in ONE transaction, so a refused
+  // stock entry never leaves a half-made product behind.
   async createNewProduct(myDto) {
-    const selectedColor = await this.getColorByName(myDto.color);
+    this.variantStock.assertReady();
+    let entries;
+    try {
+      entries = parseCatsInfo(myDto.catsInfo);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    const selectedColor = myDto.color
+      ? await this.getColorByName(myDto.color)
+      : null;
     myDto.color = selectedColor;
-    myDto.ifStock = false;
-
-    const catsInfoArray = JSON.parse(myDto.catsInfo);
-
-    catsInfoArray.forEach((item) => {
-      if (Array.isArray(item)) {
-        if (parseInt(item[1]) > 0) {
-          myDto.ifStock = true;
-        }
-      }
-    });
 
     // add thumb image
     myDto.thumbImage = await this.compressImage(myDto.filename, 'thumb');
 
+    return this.productRepo.manager.transaction(async (m) => {
+      const repo = m.getRepository(ProductEntity);
+      const lastProduct = await repo.find({ order: { id: 'DESC' }, take: 1 });
+      const slug = String(myDto.name || '')
+        .toLowerCase()
+        .replace(/\s+/g, '-') // replace spaces with dashes
+        .replace(/[^a-z0-9\-]/g, ''); // remove special chars
+      // if no products exist yet, start from 1
+      const nextId = lastProduct.length === 1 ? lastProduct[0].id + 1 : 1;
+      myDto.productId = `${slug}-${nextId}`;
+      delete myDto.catsInfo;
+      delete myDto.id;
+      myDto.ifStock = false;
 
-    const lastProduct = await this.productRepo.find({
-      order: { id: 'DESC' },
-      take: 1,
-    });
-
-    const slug = myDto.name
-      .toLowerCase()
-      .replace(/\s+/g, '-') // replace spaces with dashes
-      .replace(/[^a-z0-9\-]/g, ''); // remove special chars
-
-    // if no products exist yet, start from 1
-    const nextId = lastProduct.length === 1 ? lastProduct[0].id + 1 : 1;
-
-    myDto.productId = `${slug}-${nextId}`;
-
-    const newProduct = this.productRepo.create({ ...myDto });
-    const savedProduct = await this.productRepo.save(newProduct);
-
-
-    return await this.createProductExtension(savedProduct, myDto.catsInfo);
-  }
-
-  // create product extension
-  async createProductExtension(product, catsInfo) {
-    const catsInfoArray = JSON.parse(catsInfo);
-
-    const processedCatsInfo = [];
-    let previousCategory = null;
-
-    catsInfoArray.forEach((item) => {
-      if (!Array.isArray(item)) {
-        previousCategory = { categoryId: item, sizes: [] };
-        processedCatsInfo.push(previousCategory);
-      } else {
-        const size = { sizeId: item[0], quantity: item[1] || 0 };
-        previousCategory.sizes.push(size);
+      const saved = await repo.save(repo.create({ ...myDto } as Partial<ProductEntity>));
+      await this.saveLegacyStock(
+        m,
+        (saved as any).id,
+        selectedColor?.id ?? null,
+        entries,
+        true,
+      );
+      const total = await this.variantStock.stockTotal(m, (saved as any).id);
+      if (total > 0) {
+        await m.query(`UPDATE product SET "ifStock" = true WHERE id = $1`, [
+          (saved as any).id,
+        ]);
+        (saved as any).ifStock = true;
       }
+      await this.refreshProductSummary(m, [(saved as any).id]);
+      return saved;
     });
-
-
-    for (const item of processedCatsInfo) {
-      const catInfoItem = new ProductSizeCategoryEntity();
-
-      catInfoItem.product = product;
-      catInfoItem.category = await this.subSubCategoryRepo.findOne({
-        where: { id: item.categoryId },
-      });
-
-      if (item.sizes.length <= 0) {
-        await this.productSizeCategoryRepo.save(catInfoItem);
-      } else {
-        for (const sizeItem of item.sizes) {
-          const sizeObject = sizeItem.sizeId
-            ? await this.getSizeById(sizeItem.sizeId)
-            : null;
-
-          const newCatInfoItem = { ...catInfoItem }; // Create a new instance
-          newCatInfoItem.size = sizeObject;
-          newCatInfoItem.quantity = sizeItem.quantity;
-
-          await this.productSizeCategoryRepo.save(newCatInfoItem);
-        }
-      }
-    }
-
-    await this.variantSync.syncProductSafely(product.id);
-    return product;
   }
 
   // compress image

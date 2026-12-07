@@ -246,6 +246,10 @@ const ROUTES: Route[] = [
   { name: 'add new arrival', method: 'post', path: '/admin/add-new-arrivals', field: 'filename', token: () => editorToken, mock: 'addNewArrivals', stored: (a) => a[0].filename, required: true },
   { name: 'edit new arrival', method: 'patch', path: '/admin/update-new-arrival/1', field: 'filename', token: () => editorToken, mock: 'updateNewArrival', stored: (a) => a[2], required: false },
   { name: 'product pictures (edit)', method: 'post', path: '/admin/update-product-pictures', field: 'myfiles', token: () => editorToken, mock: 'updateProductPictures', stored: (a) => a[0].filenames[0], required: false },
+  // the new product form (every colour and size in one form)
+  { name: 'new form: add product', method: 'post', path: '/admin/products', field: 'myfile', token: () => editorToken, mock: 'createProductWithVariants', stored: (a) => a[1], required: true },
+  { name: 'new form: edit product', method: 'put', path: '/admin/products/1', field: 'filename', token: () => editorToken, mock: 'updateProductWithVariants', stored: (a) => a[2].filename, required: false },
+  { name: 'new form: colour photos', method: 'post', path: '/admin/products/1/pictures', field: 'myfiles', token: () => editorToken, mock: 'addProductPicturesFor', stored: (a) => a[2][0], required: true },
   { name: 'payment screenshot (public)', method: 'post', path: '/admin/add-payment', field: 'screenshot', token: () => undefined, mock: 'addPaymentInfo', stored: (a) => a[0].screenshot, required: false },
   { name: 'customize preview (public)', method: 'post', path: '/admin/send-customize-tee-request', field: 'previewImage', token: () => undefined, mock: 'handleDesignRequest', stored: (a) => a[0].previewImage, required: true },
   { name: 'customize image (public)', method: 'post', path: '/admin/customized-image-element/1', field: 'image', token: () => undefined, mock: 'handleCustomImageElement', stored: (a) => a[0].filename, required: true },

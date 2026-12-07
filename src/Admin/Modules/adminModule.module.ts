@@ -70,7 +70,7 @@ import { PaymentMethodsController } from "../payment-methods/payment-methods.con
 import { PaymentMethodsService } from "../payment-methods/payment-methods.service";
 import { ProductColorEntity } from "src/Global/Entities/product-color.entity";
 import { ProductVariantEntity } from "src/Global/Entities/product-variant.entity";
-import { VariantSyncService } from "src/Variants/variant-sync.service";
+import { VariantStockService } from "src/Variants/variant-stock.service";
 // dotenv.config();
 
 @Module({
@@ -155,7 +155,7 @@ import { VariantSyncService } from "src/Variants/variant-sync.service";
         StaffService,
         AuditService,
         // Mirrors stock rows into product_variant (shadow copy, nothing reads it yet).
-        VariantSyncService,
+        VariantStockService,
         // Global: records every staff write (see src/Rbac/audit.interceptor).
         { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
         PopUpsService,

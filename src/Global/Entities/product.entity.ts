@@ -49,6 +49,28 @@ export class ProductEntity {
   @Column({ default: 0 })
   sellingPrice: number;
 
+  // Summary of the product's variants for product cards (lists don't load
+  // the variants). Kept up to date by refreshProductSummaries
+  // (src/Variants/product-summary.ts) wherever colours or prices change,
+  // and at start-up (docs/PRODUCT_VARIANTS.md).
+  // Colours the product is sold in (cards send several to the product page
+  // instead of "Quick add").
+  @Column({ default: 1 })
+  colourCount: number;
+
+  // Those colours (colors.id, sorted), for the shop's colour filter.
+  @Column('int', { array: true, default: () => "'{}'" })
+  colourIds: number[];
+
+  // Lowest / highest base price over its sizes (before discount and VAT),
+  // only when some size has its own price; NULL = every size costs
+  // sellingPrice.
+  @Column({ type: 'int', nullable: true })
+  priceFrom: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  priceTo: number | null;
+
   @Column({ nullable: true })
   tags: string;
 

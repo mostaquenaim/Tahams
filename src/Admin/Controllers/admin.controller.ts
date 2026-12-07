@@ -327,6 +327,10 @@ export class AdminController {
       );
       return updatedProduct;
     } catch (error) {
+      // Our own messages ("enter one number for size S", "this product has
+      // several colours", ...) must reach the admin; only unexpected errors
+      // get the generic one.
+      if (error instanceof HttpException) throw error;
       throw new BadRequestException('Product update failed.');
     }
   }
@@ -939,6 +943,72 @@ export class AdminController {
     return this.adminService.updateProductStock(id, stockChanges);
   }
 
+  /* ---- the new product form: every colour and size in one form ---- */
+
+  // create; `variants` is the form's colours/sizes/prices/types as JSON
+  @RequirePermissions(P.PRODUCTS_CREATE)
+  @Post('products')
+  @ImageUpload('myfile', { required: true })
+  createProductWithVariants(
+    @Body() dto,
+    @UploadedFile() image: Express.Multer.File,
+  ) {
+    return this.adminService.createProductWithVariants(dto, image.filename);
+  }
+
+  @RequirePermissions(P.PRODUCTS_EDIT)
+  @Put('products/:id')
+  @ImageUpload('filename')
+  updateProductWithVariants(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto,
+    @UploadedFile() image?: Express.Multer.File,
+  ) {
+    return this.adminService.updateProductWithVariants(id, dto, image);
+  }
+
+  // photos of one colour (productColorId empty = the product's own photos)
+  @RequireAnyPermission(P.PRODUCTS_CREATE, P.PRODUCTS_EDIT)
+  @Post('products/:id/pictures')
+  @ImageUpload('myfiles', { maxCount: 10, required: true })
+  addProductPicturesFor(
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFiles() files: Express.Multer.File[],
+    @Body('productColorId') productColorId?: string,
+  ) {
+    const colour =
+      productColorId === undefined || productColorId === null || productColorId === ''
+        ? null
+        : Number(productColorId);
+    if (colour !== null && !Number.isInteger(colour)) {
+      throw new BadRequestException('Invalid colour.');
+    }
+    return this.adminService.addProductPicturesFor(
+      id,
+      colour,
+      (files || []).map((f) => f.filename),
+    );
+  }
+
+  @RequirePermissions(P.PRODUCTS_EDIT)
+  @Delete('products/:id/pictures/:pictureId')
+  deleteProductPicture(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('pictureId', ParseIntPipe) pictureId: number,
+  ) {
+    return this.adminService.deleteProductPicture(id, pictureId);
+  }
+
+  // +/- stock per colour and size: { changes: { [variantId]: delta } }
+  @RequirePermissions(P.INVENTORY_UPDATE)
+  @Put('update-variant-stock/:id')
+  updateVariantStock(
+    @Param('id', ParseIntPipe) id: number,
+    @Body('changes') changes: Record<string, number>,
+  ) {
+    return this.adminService.updateVariantStock(id, changes);
+  }
+
   // add new sub-category
   @RequirePermissions(P.CATALOG_MANAGE)
   @Post('add-subCategory')
@@ -1133,8 +1203,8 @@ export class AdminController {
   @Get('get-product-by-id/:id')
   @UsePipes(ValidationPipe)
   async getProductById(@Param('id') id) {
-    const result = await this.adminService.getProductById(id);
-    return result;
+    // the product as before, plus its colours, sizes and prices
+    return this.adminService.getProductDetails(id);
   }
 
   // delete product by id
