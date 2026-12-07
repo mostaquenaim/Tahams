@@ -82,7 +82,7 @@ let sizeS: number;
 /* ---------------- helpers ---------------- */
 
 let productN = 0;
-/** A product with one stock row (men, S). Price 999 -10% +5% = 949.05 by default. */
+/** A product with one stock row (men, S). Price 999 -10% +5% = 949.05, charged 950 a unit (whole taka). */
 async function product(
   stock = 50,
   price = { sellingPrice: 999, discountPercentage: 10, vatPercentage: 5 },
@@ -289,17 +289,17 @@ afterAll(async () => {
 /* ---------------- checkout ---------------- */
 
 describe('checkout', () => {
-  it('saves the line as ordered; the total is unchanged (ceil(949.05 x 3) = 2848)', async () => {
+  it('saves the line as ordered; whole-taka unit (949.05 -> 950) x 3 = 2850', async () => {
     const o = await orderOf(3);
     const l = await lineOf(o.carts[0]);
     expect(l).toMatchObject({
       Quantity: 3,
-      totalPrice: 2848,
+      totalPrice: 2850,
       orderedQuantity: 3,
-      orderedTotalPrice: 2848,
+      orderedTotalPrice: 2850,
     });
-    expect(l.unitPrice).toBe(999 - (999 * 10) / 100 + (999 * 5) / 100);
-    expect(await orderTotal(o.token)).toBe(2848 + 80);
+    expect(l.unitPrice).toBe(950); // 949.05 rounded up to whole taka
+    expect(await orderTotal(o.token)).toBe(2850 + 80);
   });
 });
 
@@ -313,21 +313,21 @@ describe('approving a cancel/return request', () => {
     expect(res).toMatchObject({
       isApproved: true,
       unitsRemoved: 1,
-      amountRemoved: 949, // 2848 -> ceil(949.05 x 2) = 1899
+      amountRemoved: 950, // 2850 -> 950 x 2 = 1900
       totalUpdated: true,
       deliveryFeeDropped: false,
     });
     expect(await lineOf(o.carts[0])).toMatchObject({
       Quantity: 2,
-      totalPrice: 1899,
+      totalPrice: 1900,
       orderedQuantity: 3,
-      orderedTotalPrice: 2848,
+      orderedTotalPrice: 2850,
     });
-    expect(await orderTotal(o.token)).toBe(1899 + 80);
+    expect(await orderTotal(o.token)).toBe(1900 + 80);
     expect(await returnRow(r.id)).toEqual({
       isApproved: true,
       unitsRemoved: 1,
-      amountRemoved: 949,
+      amountRemoved: 950,
     });
   });
 
@@ -335,7 +335,7 @@ describe('approving a cancel/return request', () => {
     const a = await orderOf(3);
     await approve((await request(a, a.carts[0], 1)).id);
     await approve((await request(a, a.carts[0], 1)).id);
-    expect((await lineOf(a.carts[0])).totalPrice).toBe(950); // ceil(949.05)
+    expect((await lineOf(a.carts[0])).totalPrice).toBe(950); // 950 x 1
 
     const b = await orderOf(3);
     await approve((await request(b, b.carts[0], 2)).id);
@@ -347,7 +347,7 @@ describe('approving a cancel/return request', () => {
     const r = await request(o, o.carts[0], 1);
     await approve(r.id);
     await expectHttp(approve(r.id), 409, /already approved/);
-    expect((await lineOf(o.carts[0])).totalPrice).toBe(1899);
+    expect((await lineOf(o.carts[0])).totalPrice).toBe(1900);
   });
 
   it('everything taken off before it shipped: items and delivery fee go to 0', async () => {
@@ -373,7 +373,7 @@ describe('approving a cancel/return request', () => {
       deliveryFee: 80,
       orderedDeliveryFee: null,
     });
-    expect(await orderTotal(o.token)).toBe(1899 + 80);
+    expect(await orderTotal(o.token)).toBe(1900 + 80);
     // ... and goes once the second line is gone too
     await approve((await request(o, o.carts[1], 2)).id);
     expect(await orderTotal(o.token)).toBe(0);
@@ -430,10 +430,10 @@ describe('approving a cancel/return request', () => {
     const before: any = await admin.getDashboardStats();
     const o = await orderOf(3);
     const mid: any = await admin.getDashboardStats();
-    expect(mid.totalSales - before.totalSales).toBe(2848 + 80);
+    expect(mid.totalSales - before.totalSales).toBe(2850 + 80);
     await approve((await request(o, o.carts[0], 1)).id);
     const after: any = await admin.getDashboardStats();
-    expect(mid.totalSales - after.totalSales).toBe(949);
+    expect(mid.totalSales - after.totalSales).toBe(950);
   });
 
   it('the customer order page shows what was ordered next to what is left', async () => {
@@ -442,9 +442,9 @@ describe('approving a cancel/return request', () => {
     const lines: any[] = await admin.getBuyingHistoryByToken(o.token, o.who);
     expect(lines[0]).toMatchObject({
       Quantity: 2,
-      totalPrice: 1899,
+      totalPrice: 1900,
       orderedQuantity: 3,
-      orderedTotalPrice: 2848,
+      orderedTotalPrice: 2850,
     });
     expect(lines[0].history).toMatchObject({
       deliveryFee: 80,
@@ -467,7 +467,7 @@ describe('whole order Cancelled / Returned', () => {
         restockedQuantity: n,
       });
     }
-    expect((await lineOf(o.carts[0])).orderedTotalPrice).toBe(2848);
+    expect((await lineOf(o.carts[0])).orderedTotalPrice).toBe(2850);
     expect(await orderRow(o.token)).toMatchObject({
       deliveryFee: 0,
       orderedDeliveryFee: 80,
@@ -507,7 +507,7 @@ describe('whole order Cancelled / Returned', () => {
       Quantity: 0,
       totalPrice: 0,
       orderedQuantity: 3,
-      orderedTotalPrice: 2848,
+      orderedTotalPrice: 2850,
       restockedQuantity: 3,
     });
     expect(await stockOf(o.products[0].psc)).toBe(50);
@@ -549,7 +549,7 @@ describe('whole order Cancelled / Returned', () => {
     await dropOff(o.token);
     expect(await lineOf(o.carts[0])).toMatchObject({
       Quantity: 3,
-      totalPrice: 2848,
+      totalPrice: 2850,
     });
   });
 });
@@ -568,13 +568,13 @@ describe('lines ordered before the original was saved', () => {
     const o = await orderOf(3);
     await makeOld(o.carts[0]);
     const res = await approve((await request(o, o.carts[0], 1)).id);
-    // 2848 x 2 / 3 = 1898.67 -> 1899
-    expect(res).toMatchObject({ totalUpdated: true, amountRemoved: 949 });
+    // 2850 x 2 / 3 = 1900
+    expect(res).toMatchObject({ totalUpdated: true, amountRemoved: 950 });
     expect(await lineOf(o.carts[0])).toMatchObject({
       Quantity: 2,
-      totalPrice: 1899,
+      totalPrice: 1900,
       orderedQuantity: 3,
-      orderedTotalPrice: 2848,
+      orderedTotalPrice: 2850,
       unitPrice: null,
     });
   });
@@ -596,12 +596,12 @@ describe('lines ordered before the original was saved', () => {
     });
     expect(await lineOf(o.carts[0])).toMatchObject({
       Quantity: 1,
-      totalPrice: 2848,
+      totalPrice: 2850,
       orderedQuantity: null,
     });
     // ...but taking the last one off is always 0
     const last = await approve((await request(o, o.carts[0], 1)).id);
-    expect(last).toMatchObject({ totalUpdated: true, amountRemoved: 2848 });
+    expect(last).toMatchObject({ totalUpdated: true, amountRemoved: 2850 });
     expect(await lineOf(o.carts[0])).toMatchObject({
       Quantity: 0,
       totalPrice: 0,
@@ -616,7 +616,7 @@ describe('lines ordered before the original was saved', () => {
       Quantity: 0,
       totalPrice: 0,
       orderedQuantity: 2,
-      orderedTotalPrice: Math.ceil(949.05 * 2),
+      orderedTotalPrice: 1900, // 950 x 2
     });
   });
 });

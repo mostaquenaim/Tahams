@@ -666,8 +666,15 @@ describe('migration from the phase-1 shape (what production has today)', () => {
         ['women', 'S', 1],
       ]),
     );
-    const w = await addToCart(A.id, { category: women, size: 'S', Quantity: 2 });
-    await expect(placeOrder([w.id])).rejects.toThrow(/only 1/i);
+    // refused already when added (the shared size has 1 left)
+    await expect(
+      addToCart(A.id, { category: women, size: 'S', Quantity: 2 }),
+    ).rejects.toThrow(/only 1 left/i);
+    const w = await addToCart(A.id, { category: women, size: 'S', Quantity: 1 });
+    await placeOrder([w.id]);
+    expect(await stockRows(A.id)).toEqual(
+      expect.arrayContaining([['women', 'S', 0]]),
+    );
     await expectVariantsOk();
   });
 
@@ -998,8 +1005,9 @@ describe('colours', () => {
       ['women', 'S', 4],
     ]);
     // more than the colour has is refused even though the size total has it
-    const tooMany = await addToCart(p.id, { category: men, variantId: blueS, Quantity: 2 });
-    await expect(placeOrder([tooMany.id])).rejects.toThrow(/only 1/i);
+    await expect(
+      addToCart(p.id, { category: men, variantId: blueS, Quantity: 2 }),
+    ).rejects.toThrow(/only 1 left/i);
 
     await cancel(order.trackingToken);
     expect((await grid(p.id)).find((v) => v[0] === 'Blue' && v[1] === 'S')[2]).toBe(4);

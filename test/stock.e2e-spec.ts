@@ -257,10 +257,14 @@ afterAll(async () => {
 
 describe('scenarios', () => {
   it('two lines of the same size are checked together: 2 + 2 with 2 in stock is refused', async () => {
-    const p = await product([[women, 'S', 2]]);
+    // Added while 4 were left (adding past the stock is refused), then 2
+    // sold elsewhere: the cart now holds more than is left.
+    const p = await product([[women, 'S', 4]]);
     const who = newShopper();
     const a = await cartLine(p.slug, women, 'S', 2, who);
     const b = await cartLine(p.slug, women, 'S', 2, who);
+    await admin.updateProductStock(p.id, { [p.stock['women:S']]: -2 });
+    expect(await stockOf(p.stock['women:S'])).toBe(2);
     await expectRefusedWithNoSideEffects(
       [a, b],
       409,
@@ -342,11 +346,14 @@ describe('scenarios', () => {
     // product type, so "Men S" and "Women S" would be the same stock.
     const p = await product([
       [men, 'S', 5],
-      [women, 'M', 2],
+      [women, 'M', 3],
     ]);
     const who = newShopper();
     const ok = await cartLine(p.slug, men, 'S', 1, who);
     const tooMany = await cartLine(p.slug, women, 'M', 3, who);
+    // one M sold elsewhere after it was added
+    await admin.updateProductStock(p.id, { [p.stock['women:M']]: -1 });
+    expect(await stockOf(p.stock['women:M'])).toBe(2);
     await expectRefusedWithNoSideEffects(
       [ok, tooMany],
       409,
@@ -668,7 +675,7 @@ describe('cart quantity check', () => {
       Quantity: 3,
     });
     await expect(admin.updateCartQuantity(uid, who, 4)).rejects.toThrow(
-      /Only 3 left/,
+      /only 3 left/,
     );
 
     await admin.updateProductStock(p.id, { [p.stock['men:S']]: -3 });
@@ -695,6 +702,83 @@ describe('cart quantity check', () => {
     await expect(admin.updateCartQuantity(uid, who, 2)).rejects.toThrow(
       /no longer available/,
     );
+  });
+
+  it('adding to the cart counts what the cart already holds of that size (audit #1)', async () => {
+    const p = await product([[men, 'S', 10], [men, 'M', 10]]);
+    const who = newShopper();
+    const lines = async () =>
+      Number(
+        (
+          await q(
+            `SELECT COALESCE(SUM(c."Quantity"),0) n FROM cart c JOIN users u ON u.id = c."customerId"
+              WHERE u.email = $1 AND c."isBought" = false`,
+            [who],
+          )
+        )[0].n,
+      );
+    await cartLine(p.slug, men, 'S', 10, who);
+    // the same size again: refused, the cart keeps 10
+    await expect(cartLine(p.slug, men, 'S', 10, who)).rejects.toThrow(
+      /already has all 10/,
+    );
+    await expect(cartLine(p.slug, men, 'S', 1, who)).rejects.toThrow(
+      /already has all 10/,
+    );
+    expect(await lines()).toBe(10);
+    // another size is its own stock
+    await cartLine(p.slug, men, 'M', 6, who);
+    await expect(cartLine(p.slug, men, 'M', 5, who)).rejects.toThrow(
+      /only 10 left in this size, and your cart already has 6\. You can add 4 more/,
+    );
+    await cartLine(p.slug, men, 'M', 4, who);
+    expect(await lines()).toBe(20);
+    // more than the stock in one go
+    await expect(cartLine(p.slug, men, 'S', 11, newShopper())).rejects.toThrow();
+    const p2 = await product([[men, 'S', 3]]);
+    await expect(cartLine(p2.slug, men, 'S', 4, newShopper())).rejects.toThrow(
+      /only 3 left in this size\.$/,
+    );
+    // another shopper's cart doesn't count
+    await cartLine(p.slug, men, 'S', 10, newShopper());
+  });
+
+  it('buy now only counts its own line; ordered lines never count', async () => {
+    const p = await product([[men, 'S', 5]]);
+    const who = newShopper();
+    await cartLine(p.slug, men, 'S', 5, who);
+    const c: any = await admin.createNewCart({
+      productId: p.slug,
+      category: men,
+      size: 'S',
+      Quantity: 2,
+      colorId,
+      customerEmail: who,
+      buyNow: true,
+    });
+    await placeOrder([c.id]);
+    expect(await stockOf(p.stock['men:S'])).toBe(3);
+    // the 5 still in the cart are now more than is left: checkout says so
+    // (and adding more is refused); bought lines are not counted
+    await expect(cartLine(p.slug, men, 'S', 1, who)).rejects.toThrow(
+      /already has all 3/,
+    );
+  });
+
+  it('raising a cart line counts the other lines of the same size', async () => {
+    const p = await product([[men, 'S', 10]]);
+    const who = newShopper();
+    const a = await uniqueIdOf(await cartLine(p.slug, men, 'S', 5, who));
+    await cartLine(p.slug, men, 'S', 5, who);
+    await expect(admin.updateCartQuantity(a, who, 6)).rejects.toThrow(
+      /your cart already has 5\. You can add 5 more/,
+    );
+    await expect(admin.updateCartQuantity(a, who, 5)).resolves.toMatchObject({
+      Quantity: 5,
+    });
+    await expect(admin.updateCartQuantity(a, who, 3)).resolves.toMatchObject({
+      Quantity: 3,
+    });
   });
 
   it('refuses more than 10', async () => {

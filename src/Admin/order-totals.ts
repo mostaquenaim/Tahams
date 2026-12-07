@@ -23,6 +23,18 @@ export const unitPriceOf = (product: {
   (product.sellingPrice * product.discountPercentage) / 100 +
   (product.sellingPrice * product.vatPercentage) / 100;
 
+/** What one unit is charged at checkout: unitPriceOf rounded UP to whole
+ * taka, so a line is exactly unit x quantity and the shop shows one price
+ * everywhere (product page, cart, checkout: ৳391, and 10 pcs = ৳3,910).
+ * Lines ordered before this kept a fractional unitPrice; lineTotalFor still
+ * prices those as before. Rounded to 6 places first, so float noise
+ * (949.0000000001) doesn't add a taka. Same as utils/pricing.js unitPrice. */
+export const chargedUnitPriceOf = (product: {
+  sellingPrice?: number;
+  discountPercentage?: number;
+  vatPercentage?: number;
+}): number => Math.ceil(Math.round(unitPriceOf(product) * 1e6) / 1e6);
+
 export interface LinePricing {
   orderedQuantity: number | null;
   orderedTotalPrice: number | null;
