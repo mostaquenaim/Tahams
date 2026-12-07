@@ -71,6 +71,16 @@ export class ProductEntity {
   @Column({ type: 'int', nullable: true })
   priceTo: number | null;
 
+  // Combined into another product (docs/COMBINE_PRODUCTS.md): its colours,
+  // stock, listings, order lines and wishes now belong to that product; this
+  // row is kept (hidden) so its old link can redirect there. NULL = a normal
+  // product. Plain id, not a relation, so synchronize only adds two columns.
+  @Column({ type: 'int', nullable: true })
+  mergedIntoId: number | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  mergedAt: Date | null;
+
   @Column({ nullable: true })
   tags: string;
 

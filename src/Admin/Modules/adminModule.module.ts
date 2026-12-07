@@ -71,6 +71,9 @@ import { PaymentMethodsService } from "../payment-methods/payment-methods.servic
 import { ProductColorEntity } from "src/Global/Entities/product-color.entity";
 import { ProductVariantEntity } from "src/Global/Entities/product-variant.entity";
 import { VariantStockService } from "src/Variants/variant-stock.service";
+import { ProductCombineDismissalEntity } from "src/Global/Entities/product-combine-dismissal.entity";
+import { CombineProductsController } from "../combine-products/combine-products.controller";
+import { CombineProductsService } from "../combine-products/combine-products.service";
 // dotenv.config();
 
 @Module({
@@ -119,6 +122,8 @@ import { VariantStockService } from "src/Variants/variant-stock.service";
             // Product variants, phase 1 (docs/PRODUCT_VARIANTS.md).
             ProductColorEntity,
             ProductVariantEntity,
+            // "Combine products" (docs/COMBINE_PRODUCTS.md)
+            ProductCombineDismissalEntity,
             PartnerEntity,
             ReturnEntity,
             RoleEntity,
@@ -140,6 +145,7 @@ import { VariantStockService } from "src/Variants/variant-stock.service";
         DiscountController,
         SiteSettingsController,
         PaymentMethodsController,
+        CombineProductsController,
     ],
     providers: [
         AdminService,
@@ -161,6 +167,7 @@ import { VariantStockService } from "src/Variants/variant-stock.service";
         PopUpsService,
         SiteSettingsService,
         PaymentMethodsService,
+        CombineProductsService,
     ],
 })
 
