@@ -4148,22 +4148,6 @@ export class AdminService implements OnModuleInit {
     }
   }
 
-  // delete size by id
-  async deleteSizeById(id: number) {
-    try {
-      const size = await this.sizeRepo.findOneBy({ id });
-
-      if (!size) {
-        throw new NotFoundException(`Size with ID ${id} not found.`);
-      }
-
-      const deleted = this.sizeRepo.delete(size);
-
-      return deleted;
-    } catch (error) {
-      console.error('Error deleting size:', error);
-    }
-  }
 
   // remove wish list item
   async removeWish(wishId) {
@@ -4267,11 +4251,6 @@ export class AdminService implements OnModuleInit {
     return this.couponRepo.save(newCoupon);
   }
 
-  // create new color
-  async createNewColor(myDto) {
-    const newColor = this.colorRepo.create({ ...myDto });
-    return this.colorRepo.save(newColor);
-  }
 
   // create new sub-category
   async createNewSubCategory(myDto) {
@@ -4376,17 +4355,8 @@ export class AdminService implements OnModuleInit {
     };
   }
 
-  // create new size
-  async createNewSize(myDto) {
-    const newSize = this.sizeRepo.create({ ...myDto });
-    return this.sizeRepo.save(newSize);
-  }
-
-  // create new fabric
-  async createNewFabric(myDto) {
-    const newFabric = this.fabricRepo.create({ ...myDto });
-    return this.fabricRepo.save(newFabric);
-  }
+  // Colours, sizes and fabrics are created, renamed and deleted by
+  // src/Admin/attributes (checks for duplicates and for products using them).
 
   // Reassigns every cart (current and past orders) tied to a guest's
   // synthetic email over to the real account they just logged into. Guest

@@ -36,6 +36,7 @@ import * as sharp from 'sharp';
 import { checkVariants, previewMigration } from 'src/Variants/variant-check';
 import type { AdminService as AdminServiceType } from 'src/Admin/Services/admin.service';
 import type { VariantStockService as StockType } from 'src/Variants/variant-stock.service';
+import type { AttributesService as AttributesType } from 'src/Admin/attributes/attributes.service';
 
 jest.setTimeout(5 * 60 * 1000);
 
@@ -89,6 +90,7 @@ async function resetTestDatabase() {
 let app: INestApplication;
 let ds: DataSource;
 let admin: AdminServiceType;
+let attributes: AttributesType;
 let stock: StockType;
 const q = (sql: string, params?: any[]) => ds.query(sql, params);
 
@@ -328,6 +330,7 @@ beforeAll(async () => {
   await resetTestDatabase();
   const { AppModule } = await import('src/app.module');
   const { AdminService } = await import('src/Admin/Services/admin.service');
+  const { AttributesService } = await import('src/Admin/attributes/attributes.service');
   const { VariantStockService } = await import(
     'src/Variants/variant-stock.service'
   );
@@ -347,6 +350,7 @@ beforeAll(async () => {
     );
 
   admin = app.get(AdminService, { strict: false });
+  attributes = app.get(AttributesService, { strict: false });
   stock = app.get(VariantStockService, { strict: false });
   expect(stock.isReady).toBe(true);
 
@@ -1102,9 +1106,8 @@ describe('deletes the old schema allowed still work', () => {
     size.XXL = id;
     const other = await newProduct('Red', [[men, [['S', 1], ['XXL', 1]]]]);
     await editProduct(other.id, [[men, [['S', 1]]]]); // XXL retired
-    await admin.deleteSizeById(id);
-    // deleteSizeById doesn't await its delete; give it a moment.
-    await new Promise((r) => setTimeout(r, 300));
+    // admin "Manage attributes" (DELETE /admin/deleteSize/:id goes here too)
+    await attributes.remove('sizes', id);
     expect(await q(`SELECT id FROM size WHERE id = $1`, [id])).toEqual([]);
     expect(await grid(other.id)).toEqual([['Red', 'S', 1]]);
     await expectVariantsOk();

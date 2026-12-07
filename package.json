@@ -32,6 +32,7 @@
     "stock:fix-labels": "ts-node -r tsconfig-paths/register scripts/stock-fix-labels.ts",
     "test:variants": "jest --config ./test/jest-variants-e2e.json --runInBand",
     "test:combine": "jest --config ./test/jest-combine-e2e.json --runInBand",
+    "test:attributes": "jest --config ./test/jest-attributes-e2e.json --runInBand",
     "variants:check": "ts-node -r tsconfig-paths/register scripts/variants-check.ts"
   },
   "dependencies": {
