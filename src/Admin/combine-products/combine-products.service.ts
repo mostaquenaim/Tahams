@@ -228,6 +228,7 @@ export class CombineProductsService {
       throw new BadRequestException('Review the combine first (the preview is missing).');
     }
     const acceptPriceChanges = body?.acceptPriceChanges === true;
+    const dropPhotos = this.parseDropPhotos(body?.dropPhotos);
 
     const result = await this.ds.transaction(async (m) => {
       await m.query('SELECT pg_advisory_xact_lock($1, $2)', COMBINE_LOCK);
@@ -237,7 +238,7 @@ export class CombineProductsService {
           'These products changed since you reviewed them (a colour, size, price, photo or listing). Review again before combining.',
         );
       }
-      const plan = planCombine(input);
+      const plan = planCombine(input, { dropPhotos });
       if (plan.blockers.length) {
         throw new ConflictException(plan.blockers.join(' '));
       }
@@ -272,6 +273,8 @@ export class CombineProductsService {
         entityId: mainId,
         changes: {
           combined: otherIds,
+          droppedPhotos: dropPhotos,
+          addedSizes: plan.addedSizes,
           recount: plan.differing,
           priceChanges: plan.priceChanges,
           productChanges: plan.productChanges,
@@ -290,6 +293,18 @@ export class CombineProductsService {
       throw new BadRequestException(`${field} must be product ids.`);
     }
     return ids;
+  }
+
+  /** The files of the photos the admin unticked (none when left out). */
+  private parseDropPhotos(raw: unknown): string[] {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw) || raw.length > 500) {
+      throw new BadRequestException('dropPhotos must be a list of photo files.');
+    }
+    if (raw.some((f) => typeof f !== 'string' || f.length === 0 || f.length > 500)) {
+      throw new BadRequestException('dropPhotos must be a list of photo files.');
+    }
+    return [...new Set(raw as string[])];
   }
 
   private parseRequest(body: any) {
@@ -364,12 +379,17 @@ export class CombineProductsService {
       [sorted],
     );
     const listings = await m.query(
-      `SELECT id, "productId", "categoryId", "sizeId" FROM product_size_category
-        WHERE "productId" = ANY($1::int[])`,
+      `SELECT l.id, l."productId", l."categoryId", l."sizeId",
+              t.name AS "categoryName", s.name AS "sizeName"
+         FROM product_size_category l
+         LEFT JOIN "sub-sub-category" t ON t.id = l."categoryId"
+         LEFT JOIN size s ON s.id = l."sizeId"
+        WHERE l."productId" = ANY($1::int[])`,
       [sorted],
     );
     const pictures = await m.query(
-      `SELECT id, "productId", "productColorId", filename, "sortOrder" FROM "product-pictures"
+      `SELECT id, "productId", "productColorId", filename, thumb, "isThumbnail", "sortOrder"
+         FROM "product-pictures"
         WHERE "productId" = ANY($1::int[])`,
       [sorted],
     );
@@ -411,6 +431,8 @@ export class CombineProductsService {
         productId: n(l.productId),
         categoryId: nn(l.categoryId),
         sizeId: nn(l.sizeId),
+        categoryName: l.categoryName ?? null,
+        sizeName: l.sizeName ?? null,
       })),
       pictures: pictures
         .filter((p) => p.filename)
@@ -420,6 +442,8 @@ export class CombineProductsService {
           productColorId: nn(p.productColorId),
           filename: p.filename,
           sortOrder: n(p.sortOrder),
+          thumb: p.thumb ?? null,
+          isThumbnail: !!p.isThumbnail,
         })),
     };
   }
@@ -429,6 +453,8 @@ export class CombineProductsService {
     const others = new Set(input.otherIds);
     return {
       blockers: plan.blockers,
+      photos: plan.photos,
+      addedSizes: plan.addedSizes,
       newColours: plan.newColours,
       sharedColours: plan.sharedColours,
       differing: plan.differing,
@@ -439,6 +465,8 @@ export class CombineProductsService {
         listings: plan.listingMoves.length,
         duplicateListings: plan.listingDeletes.length,
         photos: plan.pictureMoves.length + plan.pictureInserts.length,
+        droppedPhotos: plan.pictureDeletes.length,
+        addedListings: plan.listingInserts.length,
         sizes: input.variants.filter((v) => others.has(v.productId) && !v.retired).length,
       },
     };
@@ -519,6 +547,15 @@ export class CombineProductsService {
       await m.query(
         `UPDATE product_size_category SET "productId" = $2 WHERE id = ANY($1::int[])`,
         [plan.listingMoves, mainId],
+      );
+    }
+    // every type lists every size (quantity is set from the shared stock in
+    // step 11)
+    for (const li of plan.listingInserts) {
+      await m.query(
+        `INSERT INTO product_size_category ("productId", "categoryId", "sizeId", quantity)
+         VALUES ($1, $2, $3, 0)`,
+        [mainId, li.categoryId, li.sizeId],
       );
     }
 
@@ -704,6 +741,20 @@ export class CombineProductsService {
       [mainId],
     );
     if (unsellable.length) problems.push('a listed size has nothing to sell');
+    // every type lists every size
+    const gaps = await m.query(
+      `SELECT 1
+         FROM (SELECT DISTINCT "categoryId" FROM product_size_category
+                WHERE "productId" = $1 AND "categoryId" IS NOT NULL) t
+        CROSS JOIN (SELECT DISTINCT "sizeId" FROM product_size_category
+                     WHERE "productId" = $1 AND "sizeId" IS NOT NULL) s
+        WHERE NOT EXISTS (SELECT 1 FROM product_size_category l
+                           WHERE l."productId" = $1 AND l."categoryId" = t."categoryId"
+                             AND l."sizeId" = s."sizeId")
+        LIMIT 1`,
+      [mainId],
+    );
+    if (gaps.length) problems.push('a type does not list every size');
     const mismatch = await m.query(
       `SELECT 1 FROM product_size_category s
         WHERE s."productId" = $1

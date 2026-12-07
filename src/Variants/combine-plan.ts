@@ -7,13 +7,18 @@
  *     stock and photos;
  *   - a colour it already has is the same garment (the user's rule,
  *     2026-12-07: same-named Men/Women products are one product), so each
- *     size keeps the LOWEST of the numbers, like the variants migration, and
- *     sizes whose numbers differed are listed for a recount. Never added;
+ *     size keeps the HIGHEST of the numbers (user, 2026-12-08; it used to be
+ *     the lowest), and sizes whose numbers differed are listed for a
+ *     recount. Never added;
  *   - every size ends with ONE price for all colours: the main product's,
  *     or for a size only another product had, that product's price;
- *   - listings (product types) move over, duplicates dropped;
+ *   - listings (product types) move over, duplicates dropped, and every
+ *     type lists EVERY size (user, 2026-12-08: Adult S-3XL + Big Boss
+ *     4XL-10XL = both types sell S-10XL);
  *   - the other products' own photos go with their colour when it is new to
- *     the main product, else they become the main product's own photos.
+ *     the main product, else they become the main product's own photos;
+ *     photos the admin unticked (`dropPhotos`, by file) are left out. The
+ *     main product's featured image always stays (it is the card image).
  *
  * planCombine only DECIDES; CombineProductsService loads the rows (locked)
  * and applies the plan in one transaction.
@@ -59,6 +64,9 @@ export interface CListing {
   productId: number;
   categoryId: number | null;
   sizeId: number | null;
+  // for the admin only (not in the fingerprint)
+  categoryName?: string | null;
+  sizeName?: string | null;
 }
 
 export interface CPicture {
@@ -67,6 +75,24 @@ export interface CPicture {
   productColorId: number | null;
   filename: string;
   sortOrder: number;
+  thumb?: string | null;
+  // the row the featured-image endpoint returns (getProductFtImage)
+  isThumbnail?: boolean;
+}
+
+export interface CombineOptions {
+  // files of photos the admin unticked
+  dropPhotos?: string[];
+}
+
+// One photo the combined product could show, for the admin's picker.
+export interface PhotoChoice {
+  filename: string;
+  thumb: string | null;
+  productId: number;
+  colour: string | null; // the colour it shows on, null = all colours
+  featured: boolean; // a product's featured (card) image
+  locked: boolean; // the main product's card image: always kept
 }
 
 export interface CombineInput {
@@ -133,6 +159,8 @@ export interface CombinePlan {
 
   listingMoves: number[];
   listingDeletes: number[];
+  // (type, size) pairs to add so every type lists every size
+  listingInserts: { categoryId: number; sizeId: number }[];
 
   pictureMoves: { id: number; productColorId: number | null; sortOrder: number }[];
   // picture rows whose file the main product already shows (row only;
@@ -148,6 +176,8 @@ export interface CombinePlan {
   }[];
 
   // for the admin
+  photos: PhotoChoice[]; // every photo, in the order it would show
+  addedSizes: { type: string; sizes: string[] }[];
   newColours: { colour: string; fromProductId: number }[];
   sharedColours: { colour: string; productIds: number[] }[];
   differing: DifferingStock[];
@@ -179,7 +209,7 @@ interface WorkingRow {
   sizes: Map<string, WorkingVariant>;
 }
 
-export function planCombine(input: CombineInput): CombinePlan {
+export function planCombine(input: CombineInput, options: CombineOptions = {}): CombinePlan {
   const plan: CombinePlan = {
     blockers: [],
     colourMoves: [],
@@ -192,9 +222,12 @@ export function planCombine(input: CombineInput): CombinePlan {
     sizePrices: [],
     listingMoves: [],
     listingDeletes: [],
+    listingInserts: [],
     pictureMoves: [],
     pictureDeletes: [],
     pictureInserts: [],
+    photos: [],
+    addedSizes: [],
     newColours: [],
     sharedColours: [],
     differing: [],
@@ -378,7 +411,7 @@ export function planCombine(input: CombineInput): CombinePlan {
           { row: target, v: va, list: [{ productId: va.owner, stock: va.stock }] };
         entry.list.push({ productId: otherId, stock: vb.stock });
         copies.set(key, entry);
-        if (vb.stock < va.stock) {
+        if (vb.stock > va.stock) {
           va.stock = vb.stock;
           va.changed = true;
         }
@@ -477,12 +510,84 @@ export function planCombine(input: CombineInput): CombinePlan {
     }
   }
 
+  // Every type lists every size. Only sizes some product already listed AND
+  // still sells (a live size after combining): a size nobody listed, or one
+  // no colour sells, is never put on sale by this.
+  const liveSizes = new Set<number>();
+  // (the same test as the "a listed size has nothing to sell" check)
+  for (const row of rows.values()) {
+    for (const v of row.sizes.values()) {
+      if (!v.retired && v.sizeId !== null) liveSizes.add(v.sizeId);
+    }
+  }
+  const groupListings = input.listings.filter((l) => ids.includes(l.productId));
+  const typeName = new Map<number, string>();
+  const sizeName = new Map<number, string>();
+  for (const v of input.variants) {
+    if (v.sizeId !== null && v.sizeName) sizeName.set(v.sizeId, v.sizeName);
+  }
+  for (const l of groupListings) {
+    if (l.categoryId !== null && !typeName.has(l.categoryId)) {
+      typeName.set(l.categoryId, l.categoryName ?? `Type #${l.categoryId}`);
+    }
+    if (l.sizeId !== null && l.sizeName) sizeName.set(l.sizeId, l.sizeName);
+  }
+  const allSizes = [
+    ...new Set(groupListings.map((l) => l.sizeId).filter((s) => s !== null && liveSizes.has(s))),
+  ].sort((a, b) => a - b);
+  const types = [...typeName.keys()].sort((a, b) => a - b);
+  for (const categoryId of types) {
+    const added: string[] = [];
+    for (const sizeId of allSizes) {
+      if (listed.has(`${categoryId}:${sizeKey(sizeId)}`)) continue;
+      listed.add(`${categoryId}:${sizeKey(sizeId)}`);
+      plan.listingInserts.push({ categoryId, sizeId });
+      added.push(sizeName.get(sizeId) ?? `Size #${sizeId}`);
+    }
+    if (added.length) plan.addedSizes.push({ type: typeName.get(categoryId), sizes: added });
+  }
+
   // ---- photos ------------------------------------------------------------
+  // A photo is its file: the same file on two products is one photo.
+  const drop = new Set((options.dropPhotos || []).map(String));
+  const colourOfRow = new Map<number, string | null>();
+  for (const c of input.colours) colourOfRow.set(c.id, c.colorName ?? 'No colour');
+  const listed2 = new Set<string>();
+  const offer = (pc: Omit<PhotoChoice, 'locked'>, locked = false) => {
+    if (listed2.has(pc.filename)) return;
+    listed2.add(pc.filename);
+    plan.photos.push({ ...pc, locked });
+  };
+  if (main.filename) {
+    offer({ filename: main.filename, thumb: main.thumbImage, productId: main.id, colour: null, featured: true }, true);
+  }
+  if (main.filename && drop.has(main.filename)) {
+    block("The main product's featured photo always stays. Change it in the product form if you want another one.");
+  }
+  const mainPics = input.pictures
+    .filter((p) => p.productId === input.mainId)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+  for (const pic of mainPics) {
+    offer(
+      {
+        filename: pic.filename,
+        thumb: pic.thumb ?? null,
+        productId: pic.productId,
+        colour: pic.productColorId !== null ? colourOfRow.get(pic.productColorId) ?? null : null,
+        featured: !!pic.isThumbnail,
+      },
+      !!pic.isThumbnail,
+    );
+    if (!drop.has(pic.filename)) continue;
+    if (pic.isThumbnail || pic.filename === main.filename) {
+      block("The main product's featured photo always stays. Change it in the product form if you want another one.");
+      continue;
+    }
+    // the main product's own rows that the admin unticked
+    plan.pictureDeletes.push(pic.id);
+  }
   const mainFiles = new Set(
-    [
-      main.filename,
-      ...input.pictures.filter((p) => p.productId === input.mainId).map((p) => p.filename),
-    ].filter(Boolean),
+    [main.filename, ...mainPics.map((p) => p.filename)].filter(Boolean),
   );
   const rowMap = new Map<number, number>(); // other's colour row -> main row
   for (const otherId of input.otherIds) {
@@ -514,8 +619,12 @@ export function planCombine(input: CombineInput): CombinePlan {
     // the main product already had the colour they become its own photos.
     const live = coloursOf(otherId).filter((c) => !c.retired);
     const ownGoesTo = live.length === 1 && moved.has(live[0].id) ? live[0].id : null;
+    const ownColour = ownGoesTo !== null ? colourOfRow.get(ownGoesTo) ?? null : null;
 
-    if (p.filename && !mainFiles.has(p.filename)) {
+    if (p.filename) {
+      offer({ filename: p.filename, thumb: p.thumbImage, productId: otherId, colour: ownColour, featured: true });
+    }
+    if (p.filename && !mainFiles.has(p.filename) && !drop.has(p.filename)) {
       mainFiles.add(p.filename);
       plan.pictureInserts.push({
         fromProductId: otherId,
@@ -529,23 +638,36 @@ export function planCombine(input: CombineInput): CombinePlan {
       .filter((x) => x.productId === otherId)
       .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
     for (const pic of pics) {
-      if (mainFiles.has(pic.filename)) {
+      const colourRow =
+        pic.productColorId !== null ? rowMap.get(pic.productColorId) ?? null : ownGoesTo;
+      offer({
+        filename: pic.filename,
+        thumb: pic.thumb ?? null,
+        productId: otherId,
+        colour: colourRow !== null ? colourOfRow.get(colourRow) ?? null : null,
+        featured: false,
+      });
+      if (mainFiles.has(pic.filename) || drop.has(pic.filename)) {
         plan.pictureDeletes.push(pic.id);
         continue;
       }
       mainFiles.add(pic.filename);
-      const colourRow =
-        pic.productColorId !== null ? rowMap.get(pic.productColorId) ?? null : ownGoesTo;
       plan.pictureMoves.push({ id: pic.id, productColorId: colourRow, sortOrder: orderFor(colourRow) });
     }
   }
+
+  // A photo the admin unticked must be one the review showed: a stale page
+  // (the photos changed since) is caught by the fingerprint; this catches
+  // a request naming files that were never offered.
+  const unknown = [...drop].filter((f) => !listed2.has(f));
+  if (unknown.length) block('Some unticked photos are not photos of these products. Review again.');
 
   return plan;
 }
 
 /**
  * Everything the plan depends on except stock (stock changes with every
- * order, and the lowest-copy rule is applied to the stock at the moment of
+ * order, and the highest-copy rule is applied to the stock at the moment of
  * combining). The admin's confirmation carries the preview's fingerprint;
  * if a colour, size, price or listing changed since, the combine is refused
  * and the admin reviews again.
@@ -564,7 +686,9 @@ export function combineFingerprint(input: CombineInput): string {
       v.id, v.productId, v.productColorId, v.sizeId, v.retired, v.priceOverride,
     ]),
     listings: sortById(input.listings).map((l) => [l.id, l.productId, l.categoryId, l.sizeId]),
-    pictures: sortById(input.pictures).map((p) => [p.id, p.productId, p.productColorId, p.filename]),
+    pictures: sortById(input.pictures).map((p) => [
+      p.id, p.productId, p.productColorId, p.filename, !!p.isThumbnail,
+    ]),
   };
   return createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 24);
 }
