@@ -1,0 +1,449 @@
+import {
+  CColour,
+  CListing,
+  CPicture,
+  CProduct,
+  CVariant,
+  CombineInput,
+  combineFingerprint,
+  designName,
+  planCombine,
+  suggestGroups,
+} from './combine-plan';
+
+// Sizes and colours by id
+const S = 1, M = 2, L = 3, XL = 4;
+const sizeName = { [S]: 'S', [M]: 'M', [L]: 'L', [XL]: 'XL' };
+const BLACK = 10, WHITE = 11, RED = 12;
+const colourName = { [BLACK]: 'Black', [WHITE]: 'White', [RED]: 'Red' };
+const MEN = 100, WOMEN = 101, WINTER = 102;
+
+let nextId = 1000;
+const id = () => ++nextId;
+
+interface Built {
+  products: CProduct[];
+  colours: CColour[];
+  variants: CVariant[];
+  listings: CListing[];
+  pictures: CPicture[];
+}
+
+const world = (): Built => ({ products: [], colours: [], variants: [], listings: [], pictures: [] });
+
+/** One product: colours -> { size: stock | [stock, retired] }, listed in `types`. */
+function product(
+  w: Built,
+  pid: number,
+  colours: [number | null, Record<number, number | [number, boolean]>, { retired?: boolean }?][],
+  {
+    price = 1000,
+    discount = 0,
+    vat = 0,
+    types = [MEN],
+    overrides = {} as Record<number, number>,
+    pictures = [] as [string, number | null][], // [file, colourIndex | null]
+    filename = `p${pid}.jpg`,
+    mergedIntoId = null as number | null,
+    couples = false,
+  } = {},
+) {
+  w.products.push({
+    id: pid,
+    name: `Tee ${pid}`,
+    sellingPrice: price,
+    discountPercentage: discount,
+    vatPercentage: vat,
+    colorId: colours[0]?.[0] ?? null,
+    filename,
+    thumbImage: filename ? `t-${filename}` : null,
+    mergedIntoId,
+    couples,
+  });
+  const rowIds: number[] = [];
+  colours.forEach(([colorId, sizes, opts], i) => {
+    const rowId = id();
+    rowIds.push(rowId);
+    w.colours.push({
+      id: rowId,
+      productId: pid,
+      colorId,
+      colorName: colorId === null ? null : colourName[colorId],
+      retired: !!opts?.retired,
+      sortOrder: i,
+    });
+    for (const [sid, v] of Object.entries(sizes)) {
+      const [stock, retired] = Array.isArray(v) ? v : [v, false];
+      w.variants.push({
+        id: id(),
+        productId: pid,
+        productColorId: rowId,
+        sizeId: sid === 'null' ? null : Number(sid),
+        sizeName: sid === 'null' ? null : sizeName[Number(sid)],
+        stock,
+        retired: retired || !!opts?.retired,
+        priceOverride: overrides[Number(sid)] ?? null,
+      });
+    }
+  });
+  const sizeIds = [...new Set(w.variants.filter((v) => v.productId === pid).map((v) => v.sizeId))];
+  for (const t of types) {
+    for (const s of sizeIds) w.listings.push({ id: id(), productId: pid, categoryId: t, sizeId: s });
+  }
+  pictures.forEach(([file, colourIndex], i) =>
+    w.pictures.push({
+      id: id(),
+      productId: pid,
+      productColorId: colourIndex === null ? null : rowIds[colourIndex],
+      filename: file,
+      sortOrder: i,
+    }),
+  );
+  return rowIds;
+}
+
+const input = (w: Built, mainId: number, otherIds: number[]): CombineInput => ({
+  mainId,
+  otherIds,
+  ...w,
+});
+
+const vOf = (w: Built, pid: number, colorId: number | null, sid: number | null) => {
+  const row = w.colours.find((c) => c.productId === pid && c.colorId === colorId);
+  return w.variants.find((v) => v.productColorId === row.id && v.sizeId === sid);
+};
+
+describe('planCombine: a colour the main product does not have', () => {
+  const w = world();
+  const [aBlack] = product(w, 1, [[BLACK, { [S]: 5, [M]: 4 }]], {
+    types: [MEN],
+    pictures: [['a1.jpg', null]],
+  });
+  const [bWhite] = product(w, 2, [[WHITE, { [S]: 3, [L]: 2 }]], {
+    types: [MEN, WOMEN],
+    pictures: [['b1.jpg', null], ['b2.jpg', null]],
+  });
+  const plan = planCombine(input(w, 1, [2]));
+
+  it('moves the colour row after the main product\'s colours, with all its sizes', () => {
+    expect(plan.blockers).toEqual([]);
+    expect(plan.colourMoves).toEqual([{ rowId: bWhite, sortOrder: 1 }]);
+    expect(plan.variantMoves.map((m) => m.productColorId)).toEqual([bWhite, bWhite]);
+    expect(plan.variantMerges).toEqual([]);
+    expect(plan.variantUpdates).toEqual([]);
+    expect(plan.newColours).toEqual([{ colour: 'White', fromProductId: 2 }]);
+    expect(plan.differing).toEqual([]);
+  });
+
+  it('gives the other product a retired placeholder colour row (it has none left)', () => {
+    expect(plan.emptiedColourRows).toEqual([]);
+    expect(plan.placeholderColours).toEqual([{ productId: 2, colorId: WHITE }]);
+  });
+
+  it('moves listings the main product lacks and drops duplicates', () => {
+    const b = w.listings.filter((l) => l.productId === 2);
+    const dup = b.find((l) => l.categoryId === MEN && l.sizeId === S);
+    expect(plan.listingDeletes).toEqual([dup.id]);
+    expect(plan.listingMoves.sort()).toEqual(b.filter((l) => l !== dup).map((l) => l.id).sort());
+  });
+
+  it('its featured image and own photos become the photos of that colour, in order', () => {
+    expect(plan.pictureInserts).toEqual([
+      { fromProductId: 2, filename: 'p2.jpg', thumb: 't-p2.jpg', productColorId: bWhite, sortOrder: 0 },
+    ]);
+    expect(plan.pictureMoves.map((m) => [m.productColorId, m.sortOrder])).toEqual([
+      [bWhite, 1],
+      [bWhite, 2],
+    ]);
+    expect(plan.pictureDeletes).toEqual([]);
+    expect(aBlack).toBeDefined();
+  });
+
+  it('same price: nothing for the admin to agree to', () => {
+    expect(plan.priceChanges).toEqual([]);
+    expect(plan.productChanges).toEqual([]);
+    expect(plan.needsPriceConsent).toBe(false);
+    expect(plan.sizePrices.every((p) => p.priceOverride === null)).toBe(true);
+  });
+});
+
+describe('planCombine: the same colour (Men and Women of one design)', () => {
+  const w = world();
+  product(w, 1, [[BLACK, { [S]: 5, [M]: 4, [L]: 2 }]], { types: [MEN] });
+  const [bRow] = product(w, 2, [[BLACK, { [S]: 3, [M]: 4, [XL]: 6 }]], {
+    types: [WOMEN],
+    pictures: [['b1.jpg', null]],
+  });
+  const plan = planCombine(input(w, 1, [2]));
+
+  it('each size keeps the LOWEST number, never the sum', () => {
+    const aS = vOf(w, 1, BLACK, S);
+    expect(plan.variantUpdates).toEqual([{ variantId: aS.id, stock: 3, retired: false }]);
+  });
+
+  it('lists sizes whose numbers differed for a recount (equal ones are not listed)', () => {
+    expect(plan.differing).toEqual([
+      { colour: 'Black', size: 'S', copies: [{ productId: 1, stock: 5 }, { productId: 2, stock: 3 }], result: 3 },
+    ]);
+  });
+
+  it('folds matching sizes into the main product\'s variant; a size only the other has moves', () => {
+    const aRow = w.colours.find((c) => c.productId === 1).id;
+    expect(plan.variantMerges).toEqual([
+      { fromId: vOf(w, 2, BLACK, S).id, intoId: vOf(w, 1, BLACK, S).id },
+      { fromId: vOf(w, 2, BLACK, M).id, intoId: vOf(w, 1, BLACK, M).id },
+    ]);
+    expect(plan.variantMoves).toEqual([{ variantId: vOf(w, 2, BLACK, XL).id, productColorId: aRow }]);
+  });
+
+  it('keeps the emptied colour row on the other product (retired), so no placeholder', () => {
+    expect(plan.emptiedColourRows).toEqual([bRow]);
+    expect(plan.placeholderColours).toEqual([]);
+    expect(plan.colourMoves).toEqual([]);
+    expect(plan.sharedColours).toEqual([{ colour: 'Black', productIds: [1, 2] }]);
+  });
+
+  it('its photos become the main product\'s own photos, after the existing ones', () => {
+    expect(plan.pictureInserts.map((p) => [p.filename, p.productColorId])).toEqual([['p2.jpg', null]]);
+    expect(plan.pictureMoves.map((p) => p.productColorId)).toEqual([null]);
+  });
+});
+
+describe('planCombine: retired sizes', () => {
+  it('a size the main product stopped selling comes back with the other product\'s stock', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5, [M]: [0, true] }]]);
+    product(w, 2, [[BLACK, { [S]: 5, [M]: 7 }]]);
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.variantUpdates).toEqual([{ variantId: vOf(w, 1, BLACK, M).id, stock: 7, retired: false }]);
+    expect(plan.differing).toEqual([]);
+  });
+
+  it('a size the other product stopped selling changes nothing (its lines still move)', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]]);
+    product(w, 2, [[BLACK, { [S]: [0, true], [M]: 2 }]]);
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.variantUpdates).toEqual([]);
+    expect(plan.variantMerges).toEqual([{ fromId: vOf(w, 2, BLACK, S).id, intoId: vOf(w, 1, BLACK, S).id }]);
+  });
+
+  it('a colour the main product retired is revived when the other still sells it', () => {
+    const w = world();
+    const [, aWhite] = product(w, 1, [[BLACK, { [S]: 5 }], [WHITE, { [S]: 1 }, { retired: true }]]);
+    product(w, 2, [[WHITE, { [S]: 4 }]]);
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.colourRevives).toEqual([aWhite]);
+    expect(plan.colourMoves).toEqual([]);
+    expect(plan.variantUpdates).toEqual([{ variantId: vOf(w, 1, WHITE, S).id, stock: 4, retired: false }]);
+  });
+});
+
+describe('planCombine: three products', () => {
+  it('two others with the same new colour: the second folds into the first (lowest)', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]]);
+    const [b] = product(w, 2, [[WHITE, { [S]: 6, [M]: 1 }]]);
+    const [c] = product(w, 3, [[WHITE, { [S]: 2 }]]);
+    const plan = planCombine(input(w, 1, [2, 3]));
+    expect(plan.colourMoves).toEqual([{ rowId: b, sortOrder: 1 }]);
+    expect(plan.emptiedColourRows).toEqual([c]);
+    expect(plan.variantMerges).toEqual([{ fromId: vOf(w, 3, WHITE, S).id, intoId: vOf(w, 2, WHITE, S).id }]);
+    expect(plan.variantUpdates).toEqual([{ variantId: vOf(w, 2, WHITE, S).id, stock: 2, retired: false }]);
+    expect(plan.differing).toEqual([
+      { colour: 'White', size: 'S', copies: [{ productId: 2, stock: 6 }, { productId: 3, stock: 2 }], result: 2 },
+    ]);
+    expect(plan.placeholderColours).toEqual([{ productId: 2, colorId: WHITE }]);
+  });
+});
+
+describe('planCombine: prices', () => {
+  it('another product\'s different price is listed and needs the admin\'s consent', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]], { price: 1000 });
+    product(w, 2, [[WHITE, { [S]: 5 }]], { price: 1200 });
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.priceChanges).toEqual([{ productId: 2, size: 'S', sizeId: S, from: 1200, to: 1000 }]);
+    expect(plan.needsPriceConsent).toBe(true);
+    expect(plan.sizePrices).toEqual([{ sizeId: S, priceOverride: null }]);
+  });
+
+  it('a size only the other product has keeps its own price (as the size\'s price)', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]], { price: 1000 });
+    product(w, 2, [[WHITE, { [S]: 5, [XL]: 3 }]], { price: 1000, overrides: { [XL]: 1300 } });
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.priceChanges).toEqual([]);
+    expect(plan.needsPriceConsent).toBe(false);
+    expect(plan.sizePrices).toEqual(
+      expect.arrayContaining([
+        { sizeId: S, priceOverride: null },
+        { sizeId: XL, priceOverride: 1300 },
+      ]),
+    );
+  });
+
+  it('the main product\'s own size price wins', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5, [XL]: 1 }]], { price: 1000, overrides: { [XL]: 1250 } });
+    product(w, 2, [[WHITE, { [XL]: 5 }]], { price: 1000, overrides: { [XL]: 1300 } });
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.sizePrices).toEqual(expect.arrayContaining([{ sizeId: XL, priceOverride: 1250 }]));
+    expect(plan.priceChanges).toEqual([{ productId: 2, size: 'XL', sizeId: XL, from: 1300, to: 1250 }]);
+  });
+
+  it('a different discount or VAT needs consent too', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]], { discount: 10 });
+    product(w, 2, [[WHITE, { [S]: 5 }]], { discount: 0, vat: 5 });
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.productChanges).toEqual([
+      { productId: 2, field: 'discountPercentage', from: 0, to: 10 },
+      { productId: 2, field: 'vatPercentage', from: 5, to: 0 },
+    ]);
+    expect(plan.needsPriceConsent).toBe(true);
+  });
+});
+
+describe('planCombine: refuses', () => {
+  const blockersOf = (setup: (w: Built) => void, main = 1, others = [2]) => {
+    const w = world();
+    setup(w);
+    return planCombine(input(w, main, others)).blockers;
+  };
+
+  it('a product without a colour next to coloured ones', () => {
+    expect(
+      blockersOf((w) => {
+        product(w, 1, [[BLACK, { [S]: 5 }]]);
+        product(w, 2, [[null, { [S]: 5 }]]);
+      }),
+    ).toEqual([expect.stringMatching(/has no colour/)]);
+  });
+
+  it('but two products both without a colour are the same garment', () => {
+    expect(
+      blockersOf((w) => {
+        product(w, 1, [[null, { [S]: 5 }]]);
+        product(w, 2, [[null, { [S]: 3 }]]);
+      }),
+    ).toEqual([]);
+  });
+
+  it('sold without sizes next to sized', () => {
+    expect(
+      blockersOf((w) => {
+        product(w, 1, [[BLACK, { [S]: 5 }]]);
+        product(w, 2, [[WHITE, { null: 5 } as any]]);
+      }),
+    ).toEqual([expect.stringMatching(/without sizes/)]);
+  });
+
+  it('Couples products, combined products, unknown or repeated ids, nothing to combine', () => {
+    expect(
+      blockersOf((w) => {
+        product(w, 1, [[BLACK, { [S]: 5 }]]);
+        product(w, 2, [[WHITE, { [S]: 5 }]], { couples: true });
+      }),
+    ).toEqual([expect.stringMatching(/Couples/)]);
+    expect(
+      blockersOf((w) => {
+        product(w, 1, [[BLACK, { [S]: 5 }]]);
+        product(w, 2, [[WHITE, { [S]: 5 }]], { mergedIntoId: 9 });
+      }),
+    ).toEqual([expect.stringMatching(/already combined into #9/)]);
+    expect(blockersOf((w) => product(w, 1, [[BLACK, { [S]: 5 }]]), 1, [77])).toEqual([
+      'Product #77 was not found.',
+    ]);
+    expect(blockersOf((w) => product(w, 1, [[BLACK, { [S]: 5 }]]), 1, [1])).toEqual([
+      'A product is chosen twice.',
+    ]);
+    expect(blockersOf((w) => product(w, 1, [[BLACK, { [S]: 5 }]]), 1, [])).toEqual([
+      expect.stringMatching(/at least one/),
+    ]);
+  });
+
+  it('a main product that lists one colour twice', () => {
+    expect(
+      blockersOf((w) => {
+        product(w, 1, [[BLACK, { [S]: 5 }], [BLACK, { [M]: 1 }]]);
+        product(w, 2, [[WHITE, { [S]: 5 }]]);
+      }),
+    ).toEqual([expect.stringMatching(/twice/)]);
+  });
+});
+
+describe('planCombine: photos already on the main product', () => {
+  it('drops the duplicate row (never the file) and does not insert the featured image twice', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]], { filename: 'same.jpg', pictures: [['x.jpg', null]] });
+    product(w, 2, [[WHITE, { [S]: 5 }]], { filename: 'same.jpg', pictures: [['x.jpg', null], ['y.jpg', null]] });
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.pictureInserts).toEqual([]);
+    const b = w.pictures.filter((p) => p.productId === 2);
+    expect(plan.pictureDeletes).toEqual([b[0].id]);
+    expect(plan.pictureMoves.map((p) => p.id)).toEqual([b[1].id]);
+  });
+});
+
+describe('combineFingerprint', () => {
+  it('ignores stock (orders keep coming) but sees a price or colour change', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]]);
+    product(w, 2, [[WHITE, { [S]: 5 }]]);
+    const a = combineFingerprint(input(w, 1, [2]));
+    w.variants[0].stock = 1;
+    expect(combineFingerprint(input(w, 1, [2]))).toBe(a);
+    w.products[1].sellingPrice = 999;
+    const b = combineFingerprint(input(w, 1, [2]));
+    expect(b).not.toBe(a);
+    w.colours[1].colorId = RED;
+    expect(combineFingerprint(input(w, 1, [2]))).not.toBe(b);
+    expect(combineFingerprint(input(w, 2, [1]))).not.toBe(combineFingerprint(input(w, 1, [2])));
+  });
+});
+
+describe('suggestions', () => {
+  const colours = ['Black', 'White', 'Ash Black', 'Navy Blue', 'Red'];
+
+  it('designName drops colour and Men/Women words', () => {
+    expect(designName('Ash Black Signature Stripped Drop', colours)).toBe('signature stripped drop');
+    expect(designName('White Signature Stripped Drop', colours)).toBe('signature stripped drop');
+    expect(designName("Doomsday Hoodie (Men's)", colours)).toBe('doomsday hoodie');
+    expect(designName('Doomsday Hoodie - Women', colours)).toBe('doomsday hoodie');
+    expect(designName('Navy  Blue Raven Zipper for Men', colours)).toBe('raven zipper');
+    // only whole words: "Redemption" is not "Red"
+    expect(designName('Redemption Tee', colours)).toBe('redemption tee');
+  });
+
+  it('groups 2+ products, leaves out combined / Couples / dismissed ones', () => {
+    const groups = suggestGroups(
+      [
+        { id: 3, name: 'White Signature Drop', mergedIntoId: null, couples: false },
+        { id: 1, name: 'Black Signature Drop', mergedIntoId: null, couples: false },
+        { id: 2, name: 'Doomsday Hoodie Men', mergedIntoId: null, couples: false },
+        { id: 4, name: 'Doomsday Hoodie Women', mergedIntoId: null, couples: false },
+        { id: 5, name: 'Doomsday Hoodie', mergedIntoId: 2, couples: false },
+        { id: 6, name: 'Solo Tee', mergedIntoId: null, couples: false },
+        { id: 7, name: 'Love Couple Tee Red', mergedIntoId: null, couples: true },
+        { id: 8, name: 'Love Couple Tee Black', mergedIntoId: null, couples: true },
+        { id: 9, name: 'Black', mergedIntoId: null, couples: false },
+        { id: 10, name: 'White', mergedIntoId: null, couples: false },
+      ],
+      colours,
+    );
+    expect(groups).toEqual([
+      { key: '2,4', design: 'doomsday hoodie', productIds: [2, 4] },
+      { key: '1,3', design: 'signature drop', productIds: [1, 3] },
+    ]);
+    const dismissed = suggestGroups(
+      [
+        { id: 1, name: 'Black Signature Drop', mergedIntoId: null, couples: false },
+        { id: 3, name: 'White Signature Drop', mergedIntoId: null, couples: false },
+      ],
+      colours,
+      new Set(['1,3']),
+    );
+    expect(dismissed).toEqual([]);
+  });
+});

@@ -1081,6 +1081,25 @@ export class AdminService implements OnModuleInit {
     }
   }
 
+  /**
+   * A product combined into another (docs/COMBINE_PRODUCTS.md) holds
+   * nothing any more and only redirects: editing, restocking or publishing
+   * it would bring back a second copy of the design. Refused with where it
+   * went.
+   */
+  private async assertNotCombined(productId: number) {
+    const [row] = await this.productRepo.manager.query(
+      `SELECT "mergedIntoId" FROM product WHERE id = $1`,
+      [Number(productId)],
+    );
+    if (row?.mergedIntoId != null) {
+      throw new HttpException(
+        `This product was combined into product #${row.mergedIntoId}. Edit that product instead.`,
+        HttpStatus.CONFLICT,
+      );
+    }
+  }
+
   // publish product
   async publishProduct(id: number, publishable: boolean): Promise<void> {
     const product = await this.productRepo.findOneBy({ id });
@@ -1088,6 +1107,7 @@ export class AdminService implements OnModuleInit {
     if (!product) {
       throw new NotFoundException(`Product with ID ${id} not found.`);
     }
+    if (publishable) await this.assertNotCombined(id);
 
     product.publishable = publishable;
     await this.productRepo.save(product);
@@ -1191,7 +1211,9 @@ export class AdminService implements OnModuleInit {
         .leftJoinAndSelect('product.productPictures', 'productPicture')
         .leftJoinAndSelect('product.pscs', 'psc')
         .leftJoinAndSelect('psc.category', 'subSubCategory')
-        .leftJoinAndSelect('psc.size', 'size');
+        .leftJoinAndSelect('psc.size', 'size')
+        // combined into another product: listed on the combine page only
+        .where('product.mergedIntoId IS NULL');
       if (typeof filters?.publishable === 'boolean') {
         query.andWhere('product.publishable = :publishable', {
           publishable: filters.publishable,
@@ -2476,6 +2498,7 @@ export class AdminService implements OnModuleInit {
   ) {
     this.variantStock.assertReady();
     if (perVariant.size === 0) return { updated: 0 };
+    await this.assertNotCombined(productId);
     return this.productRepo.manager.transaction(async (m) => {
       const ids = [...perVariant.keys()].sort((a, b) => a - b);
       // Lock order: variants (lowest id first), then stock rows, then the
@@ -3065,6 +3088,7 @@ export class AdminService implements OnModuleInit {
     if (!exists) {
       throw new NotFoundException(`Product with ID ${id} not found.`);
     }
+    await this.assertNotCombined(productId);
     let entries;
     try {
       entries = parseCatsInfo(updateProductDto.catsInfo);
@@ -3431,6 +3455,7 @@ export class AdminService implements OnModuleInit {
     const productId = Number(id);
     const exists = await this.productRepo.findOne({ where: { id: productId } });
     if (!exists) throw new NotFoundException(`Product with ID ${id} not found.`);
+    await this.assertNotCombined(productId);
     const form = await this.readVariantForm(dto?.variants);
     const fields = this.productFields(dto);
     const ticked = dto?.ifStock === true || dto?.ifStock === 'true';
@@ -3671,6 +3696,26 @@ export class AdminService implements OnModuleInit {
   async getProductDetails(slug: string) {
     const product = await this.getProductById(slug);
     if (!product) return product;
+    if (product.mergedIntoId != null) {
+      // Combined into another product: the page redirects there (follows a
+      // chain, in case the main product was combined later too).
+      let target = null;
+      let id = Number(product.mergedIntoId);
+      for (let hops = 0; hops < 10 && id; hops++) {
+        const [row] = await this.productRepo.manager.query(
+          `SELECT id, "productId" AS slug, name, "mergedIntoId" FROM product WHERE id = $1`,
+          [id],
+        );
+        if (!row) break;
+        target = row;
+        id = row.mergedIntoId == null ? 0 : Number(row.mergedIntoId);
+      }
+      return Object.assign(product, {
+        mergedInto: target && target.mergedIntoId == null
+          ? { id: Number(target.id), slug: target.slug, name: target.name }
+          : null,
+      });
+    }
     const info = (await this.variantInfoOf([product.id])).get(product.id);
     // productPictures stays the product's own photos (shown for every
     // colour without photos of its own); colour photos are in colours[].
@@ -3707,6 +3752,7 @@ export class AdminService implements OnModuleInit {
   ) {
     const product = await this.productRepo.findOne({ where: { id: productId } });
     if (!product) throw new NotFoundException('Product not found.');
+    await this.assertNotCombined(productId);
     if (productColorId !== null) {
       const [row] = await this.productRepo.manager.query(
         `SELECT id FROM product_color WHERE id = $1 AND "productId" = $2 AND NOT retired`,
@@ -5272,7 +5318,29 @@ export class AdminService implements OnModuleInit {
       femaleSize: myDto.femaleSize,
     });
 
-    const savedProduct = await this.cartRepo.save(newCart);
+    let savedProduct;
+    try {
+      savedProduct = await this.cartRepo.save(newCart);
+    } catch (e) {
+      // The size disappeared meanwhile (its product was just combined into
+      // another one, docs/COMBINE_PRODUCTS.md): a stale page.
+      if ((e as any)?.code === '23503') {
+        throw new HttpException(
+          'Sorry, this item is no longer available in that size or colour. Please refresh the page.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      throw e;
+    }
+    // If the product was combined into another while this line was being
+    // added, its size now belongs to that product: the line follows it, so
+    // it can be checked out (checkout matches a line's product and size).
+    await this.cartRepo.manager.query(
+      `UPDATE cart c SET "productId" = v."productId"
+         FROM product_variant v
+        WHERE c.id = $1 AND v.id = c."variantId" AND c."productId" IS DISTINCT FROM v."productId"`,
+      [savedProduct.id],
+    );
     // The size's own price, so a page using this line (buy-now) shows what
     // checkout charges (same shape as the cart listing's `variant`).
     (savedProduct as any).variant = {
@@ -5291,9 +5359,18 @@ export class AdminService implements OnModuleInit {
     }
 
     try {
-      const product = await this.getProductById(myDto.productId);
+      let product = await this.getProductById(myDto.productId);
       if (!product) {
         throw new NotFoundException('Product not found');
+      }
+      // an old page of a combined product: wish for the product it became
+      if (product.mergedIntoId != null) {
+        const details: any = await this.getProductDetails(myDto.productId);
+        const target = details?.mergedInto?.slug
+          ? await this.getProductById(details.mergedInto.slug)
+          : null;
+        if (!target) throw new NotFoundException('Product not found');
+        product = target;
       }
 
       let customer = await this.getUserByEmail(myDto.customerEmail);
