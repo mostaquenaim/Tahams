@@ -13,7 +13,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, ILike, In, Like } from 'typeorm';
+import { EntityManager, ILike, In, IsNull, Like } from 'typeorm';
 import { AdminForm } from '../DTOs/adminform.dto';
 import {
   Brackets,
@@ -1630,7 +1630,7 @@ export class AdminService implements OnModuleInit {
   // - newCustomizations: unchecked customization requests, counted per
   //   groupId since the list shows one row per group and checks a whole
   //   group at once
-  // - pendingRequests: cancel/return requests not yet approved
+  // - pendingRequests: cancel/return requests neither approved nor rejected
   async getAdminBadgeCounts() {
     const [orderRow, customRow, pendingRequests] = await Promise.all([
       this.cartRepo
@@ -1646,7 +1646,9 @@ export class AdminService implements OnModuleInit {
         .select('COUNT(DISTINCT req.groupId)', 'count')
         .where('req.isChecked = :isChecked', { isChecked: false })
         .getRawOne(),
-      this.returnRepo.count({ where: { isApproved: false } }),
+      this.returnRepo.count({
+        where: { isApproved: false, rejectedAt: IsNull() },
+      }),
     ]);
 
     return {
@@ -2987,7 +2989,7 @@ export class AdminService implements OnModuleInit {
       const returnRepo = manager.getRepository(this.returnRepo.target);
       // Lock the request, so two clicks at once can't both approve it.
       const [locked] = await manager.query(
-        `SELECT id, "cartId", "isApproved" FROM "returnORcancel" WHERE id = $1 FOR UPDATE`,
+        `SELECT id, "cartId", "isApproved", "rejectedAt" FROM "returnORcancel" WHERE id = $1 FOR UPDATE`,
         [requestId],
       );
       if (!locked || !locked.cartId) {
@@ -2996,6 +2998,12 @@ export class AdminService implements OnModuleInit {
       if (locked.isApproved) {
         throw new HttpException(
           'This request is already approved.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      if (locked.rejectedAt) {
+        throw new HttpException(
+          'This request was rejected, so it can no longer be approved.',
           HttpStatus.CONFLICT,
         );
       }
@@ -3072,6 +3080,60 @@ export class AdminService implements OnModuleInit {
         deliveryFeeDropped,
       };
     });
+  }
+
+  // Reject a cancel/return request: the order, its total and the stock stay
+  // as they are; the request just stops being pending. Only a pending request
+  // can be rejected, and a rejected one can't be approved later (the row lock
+  // makes approve and reject at the same moment safe: one of them wins, the
+  // other gets 409). Returns { data, audit } for the AuditInterceptor.
+  async rejectRequest(id: unknown, note: unknown) {
+    const requestId = Number(id);
+    if (!Number.isInteger(requestId) || requestId < 1) {
+      throw new NotFoundException('Request not found.');
+    }
+    if (note !== undefined && note !== null && typeof note !== 'string') {
+      throw new BadRequestException('The note must be text.');
+    }
+    const cleanNote = typeof note === 'string' ? note.trim() : '';
+    if (cleanNote.length > 500) {
+      throw new BadRequestException('Please keep the note under 500 characters.');
+    }
+    const data = await this.returnRepo.manager.transaction(async (manager) => {
+      const [locked] = await manager.query(
+        `SELECT id, "isApproved", "rejectedAt" FROM "returnORcancel" WHERE id = $1 FOR UPDATE`,
+        [requestId],
+      );
+      if (!locked) throw new NotFoundException('Request not found.');
+      if (locked.isApproved) {
+        throw new HttpException(
+          'This request is already approved, so it can no longer be rejected.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      if (locked.rejectedAt) {
+        throw new HttpException(
+          'This request is already rejected.',
+          HttpStatus.CONFLICT,
+        );
+      }
+      await manager.query(
+        `UPDATE "returnORcancel" SET "rejectedAt" = now(), "rejectNote" = $2 WHERE id = $1`,
+        [requestId, cleanNote || null],
+      );
+      return manager
+        .getRepository(this.returnRepo.target)
+        .findOne({ where: { id: requestId } });
+    });
+    return {
+      data,
+      audit: {
+        action: 'returns.reject',
+        entity: 'returnORcancel',
+        entityId: requestId,
+        changes: { note: cleanNote || null },
+      },
+    };
   }
 
   // update product (the old edit form: one colour, stock per type x size)

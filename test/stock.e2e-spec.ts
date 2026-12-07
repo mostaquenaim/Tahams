@@ -959,6 +959,84 @@ describe('putting stock back', () => {
       expect(await stockOf(psc)).toBe(5);
     });
 
+    it('rejecting changes nothing on the order or in stock, and ends the request', async () => {
+      const { who, cart, order, psc } = await orderOf(5, 3);
+      const before = await q(
+        `SELECT "Quantity", "totalPrice" FROM cart WHERE id = $1`,
+        [cart],
+      );
+      const { createdReturns } = await request(order, who, cart, 2);
+      const id = createdReturns[0].id;
+      const pendingBefore = (await admin.getAdminBadgeCounts()).pendingRequests;
+
+      const { data, audit } = await admin.rejectRequest(id, '  Worn, tag removed  ');
+      expect(data.rejectedAt).toBeTruthy();
+      expect(data.rejectNote).toBe('Worn, tag removed');
+      expect(data.isApproved).toBe(false);
+      expect(audit).toMatchObject({ action: 'returns.reject', entityId: id });
+      expect(
+        await q(`SELECT "Quantity", "totalPrice" FROM cart WHERE id = $1`, [cart]),
+      ).toEqual(before);
+      expect(await stockOf(psc)).toBe(2);
+      expect((await admin.getAdminBadgeCounts()).pendingRequests).toBe(
+        pendingBefore - 1,
+      );
+
+      // rejected: can't be rejected again or approved later
+      await expect(admin.rejectRequest(id, null)).rejects.toThrow(/already rejected/);
+      await expect(admin.updateApproveReq(id)).rejects.toThrow(/was rejected/);
+      expect(await qtyOf(cart)).toBe(3);
+      expect(await stockOf(psc)).toBe(2);
+
+      // the customer can still ask again, and that request can be approved
+      const again = (await request(order, who, cart, 1)).createdReturns[0];
+      await admin.updateApproveReq(again.id);
+      expect(await qtyOf(cart)).toBe(2);
+      expect(await stockOf(psc)).toBe(3);
+    });
+
+    it('an approved request cannot be rejected; bad ids and notes are refused', async () => {
+      const { who, cart, order, psc } = await orderOf(5, 3);
+      const r = (await request(order, who, cart, 1)).createdReturns[0];
+      await admin.updateApproveReq(r.id);
+      await expect(admin.rejectRequest(r.id, '')).rejects.toThrow(/already approved/);
+      const [row] = await q(`SELECT "rejectedAt" FROM "returnORcancel" WHERE id = $1`, [r.id]);
+      expect(row.rejectedAt).toBeNull();
+      expect(await stockOf(psc)).toBe(3);
+
+      const r2 = (await request(order, who, cart, 1)).createdReturns[0];
+      for (const bad of [0, -1, 'x', 1.5, 99999999]) {
+        await expect(admin.rejectRequest(bad, '')).rejects.toThrow(/not found/);
+      }
+      await expect(admin.rejectRequest(r2.id, 'x'.repeat(501))).rejects.toThrow(/500/);
+      await expect(admin.rejectRequest(r2.id, { a: 1 })).rejects.toThrow(/text/);
+      const [row2] = await q(`SELECT "rejectedAt" FROM "returnORcancel" WHERE id = $1`, [r2.id]);
+      expect(row2.rejectedAt).toBeNull();
+    });
+
+    it('approve and reject of the same request at the same moment: exactly one wins', async () => {
+      const { who, cart, order, psc } = await orderOf(5, 3);
+      const r = (await request(order, who, cart, 1)).createdReturns[0];
+      const [a, b] = await Promise.allSettled([
+        admin.updateApproveReq(r.id),
+        admin.rejectRequest(r.id, ''),
+      ]);
+      expect([a, b].filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+      const [row] = await q(
+        `SELECT "isApproved", "rejectedAt" FROM "returnORcancel" WHERE id = $1`,
+        [r.id],
+      );
+      if (a.status === 'fulfilled') {
+        expect(row.isApproved).toBe(true);
+        expect(row.rejectedAt).toBeNull();
+        expect(await stockOf(psc)).toBe(3);
+      } else {
+        expect(row.isApproved).toBe(false);
+        expect(row.rejectedAt).toBeTruthy();
+        expect(await stockOf(psc)).toBe(2);
+      }
+    });
+
     it('two approvals of the same request at the same moment: one wins', async () => {
       const { who, cart, order, psc } = await orderOf(5, 3);
       const { createdReturns } = await request(order, who, cart, 1);

@@ -463,6 +463,8 @@ describe('built-in roles x every staff route', () => {
     ['order_staff', 'PATCH /admin/update-buying-history-status-by-token/:token', true],
     ['order_staff', 'POST /admin/create-pathao-order', true],
     ['order_staff', 'PATCH /admin/approve-request', true],
+    ['order_staff', 'PATCH /admin/reject-request', true],
+    ['content_editor', 'PATCH /admin/reject-request', false],
     ['order_staff', 'PUT /admin/delete-history/:id', false],
     ['order_staff', 'POST /admin/add-product', false],
     ['order_staff', 'PUT /admin/update-product-stock/:id', false],
