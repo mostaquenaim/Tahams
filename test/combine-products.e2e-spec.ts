@@ -4,8 +4,9 @@
  * the way production has them (one per colour / per Men-Women line, made
  * with the old admin form), and checks:
  *   - a new colour moves over with its stock, photos and listings;
- *   - the same colour keeps the LOWEST number per size (never the sum) and
- *     reports what to recount;
+ *   - the same colour keeps the HIGHEST number per size (never the sum) and
+ *     reports what to recount; every type lists every size;
+ *   - photos the admin unticks are left out;
  *   - order lines, open carts, wishes, views and home-page rows follow;
  *     an open cart can still be checked out, an old order of a combined
  *     product restocks the main product on cancel;
@@ -412,6 +413,7 @@ describe('a new colour: "Black Raven Tee" + "White Raven Tee"', () => {
       ['men', 'M', 4],
       ['men', 'S', 6],
       ['women', 'L', 2],
+      ['women', 'M', 4], // every type lists every size
       ['women', 'S', 6],
     ]);
   });
@@ -501,17 +503,17 @@ describe('the same colour: Men and Women uploads of one design', () => {
     expect(p.newColours).toEqual([]);
     expect(p.sharedColours).toEqual([{ colour: 'Black', productIds: [A, B] }]);
     expect(p.differing).toEqual([
-      { colour: 'Black', size: 'S', copies: [{ productId: A, stock: 5 }, { productId: B, stock: 3 }], result: 3 },
+      { colour: 'Black', size: 'S', copies: [{ productId: A, stock: 5 }, { productId: B, stock: 3 }], result: 5 },
     ]);
   });
 
-  it('each size keeps the LOWEST number; a size only B had comes over', async () => {
+  it('each size keeps the HIGHEST number; a size only B had comes over', async () => {
     const { res } = await doCombine(A, [B]);
     expect(res.differing).toHaveLength(1);
     expect(await grid(A)).toEqual([
       ['Black', 'L', 2],
       ['Black', 'M', 4],
-      ['Black', 'S', 3],
+      ['Black', 'S', 5],
       ['Black', 'XL', 6],
     ]);
     expect((await row(A)).colourCount).toBe(1);
@@ -578,14 +580,14 @@ describe('refusals change nothing', () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  it('but a stock change since the preview is fine (the lowest is taken at combine time)', async () => {
-    const A = await oldProduct('Ember Tee', 'Black', [[men, [['S', 5]]]]);
-    const B = await oldProduct('Ember Tee Women', 'Black', [[women, [['S', 4]]]]);
+  it('but a stock change since the preview is fine (the highest is taken at combine time)', async () => {
+    const A = await oldProduct('Ember Tee', 'Black', [[men, [['S', 2]]]]);
+    const B = await oldProduct('Ember Tee Women', 'Black', [[women, [['S', 5]]]]);
     const p = await combine.preview({ mainId: A, otherIds: [B] });
     const c = await addToCart(B, { category: women, size: 'S', Quantity: 2 });
-    await placeOrder([c.id]); // B S 4 -> 2
+    await placeOrder([c.id]); // B S 5 -> 3, still above A's 2
     await combine.combine({ mainId: A, otherIds: [B], fingerprint: p.fingerprint });
-    expect(await grid(A)).toEqual([['Black', 'S', 2]]);
+    expect(await grid(A)).toEqual([['Black', 'S', 3]]);
     await expectVariantsOk();
   });
 
@@ -635,18 +637,18 @@ describe('refusals change nothing', () => {
 });
 
 describe('three products and a chain', () => {
-  it('two others with the same new colour fold into one (lowest), and a later combine redirects through', async () => {
+  it('two others with the same new colour fold into one (highest), and a later combine redirects through', async () => {
     const A = await oldProduct('Nova Tee', 'Black', [[men, [['S', 5]]]]);
     const B = await oldProduct('White Nova Tee', 'White', [[men, [['S', 6], ['M', 1]]]]);
     const C = await oldProduct('White Nova Tee Women', 'White', [[women, [['S', 2]]]]);
     const { res } = await doCombine(A, [B, C]);
     expect(res.differing).toEqual([
-      { colour: 'White', size: 'S', copies: [{ productId: B, stock: 6 }, { productId: C, stock: 2 }], result: 2 },
+      { colour: 'White', size: 'S', copies: [{ productId: B, stock: 6 }, { productId: C, stock: 2 }], result: 6 },
     ]);
     expect(await grid(A)).toEqual([
       ['Black', 'S', 5],
       ['White', 'M', 1],
-      ['White', 'S', 2],
+      ['White', 'S', 6],
     ]);
     await expectVariantsOk();
 
@@ -659,7 +661,7 @@ describe('three products and a chain', () => {
       ['Red', 'S', 1],
       ['Black', 'S', 5],
       ['White', 'M', 1],
-      ['White', 'S', 2],
+      ['White', 'S', 6],
     ]);
     await expectVariantsOk();
     await expectBootNoOp();
@@ -668,7 +670,7 @@ describe('three products and a chain', () => {
 
 describe('combining while orders come in', () => {
   it('stays consistent: every unit is accounted for', async () => {
-    const A = await oldProduct('Pulse Tee', 'Black', [[men, [['S', 10]]]]);
+    const A = await oldProduct('Pulse Tee', 'Black', [[men, [['S', 5]]]]);
     const B = await oldProduct('Pulse Tee Women', 'Black', [[women, [['S', 10]]]]);
     const lines = [];
     for (let i = 0; i < 4; i++) lines.push(await addToCart(B, { category: women, size: 'S', Quantity: 1 }));
@@ -679,12 +681,149 @@ describe('combining while orders come in', () => {
     ]);
     if (results[0].status === 'rejected') throw (results[0] as PromiseRejectedResult).reason;
     const sold = results.slice(1).filter((r) => r.status === 'fulfilled').length;
-    // B's 10 and A's 10 are the same garment: 10 minus whatever B sold
-    // before the combine took the lowest, or 10 minus what A's shared stock
-    // sold after. Either way: 10 - sold.
+    // B's 10 (above A's 5, so B's number is kept): 10 minus whatever B
+    // sold before the combine took the highest, or 10 minus what the shared
+    // stock sold after (4 sales never take B below A's 5). Either way: 10 - sold.
     expect(await grid(A)).toEqual([['Black', 'S', 10 - sold]]);
     const all = await q(`SELECT "productId" FROM cart WHERE id = ANY($1::int[])`, [lines.map((l) => l.id)]);
     expect(all.every((l) => l.productId === A)).toBe(true);
+    await expectVariantsOk();
+  });
+});
+
+describe('every type lists every size (Adult S-M + Big Boss XL)', () => {
+  let adult: number;
+  let bigBoss: number;
+  let A: number;
+  let B: number;
+
+  beforeAll(async () => {
+    const [sub] = await q(`SELECT "categoryId" AS id FROM "sub-sub-category" WHERE id = $1`, [men]);
+    [{ id: adult }] = await q(`INSERT INTO "sub-sub-category" (name, "categoryId") VALUES ('Adult', $1) RETURNING id`, [sub.id]);
+    [{ id: bigBoss }] = await q(`INSERT INTO "sub-sub-category" (name, "categoryId") VALUES ('Big Boss', $1) RETURNING id`, [sub.id]);
+    A = await oldProduct('Titan Tee', 'Black', [[adult, [['S', 4], ['M', 3]]]]);
+    B = await oldProduct('Titan Tee Big Boss', 'Black', [[bigBoss, [['XL', 2]]]]);
+  });
+
+  const listed = async (productId: number) =>
+    (
+      await q(
+        `SELECT t.name AS type, s.name AS size, l.quantity FROM product_size_category l
+           JOIN "sub-sub-category" t ON t.id = l."categoryId" JOIN size s ON s.id = l."sizeId"
+          WHERE l."productId" = $1 ORDER BY t.name, s.name`,
+        [productId],
+      )
+    ).map((r) => [r.type, r.size, r.quantity]);
+
+  it('preview says which sizes each type gets', async () => {
+    const p = await combine.preview({ mainId: A, otherIds: [B] });
+    expect(p.blockers).toEqual([]);
+    expect(p.addedSizes).toEqual([
+      { type: 'Adult', sizes: ['XL'] },
+      { type: 'Big Boss', sizes: ['S', 'M'] },
+    ]);
+    expect(p.moves.addedListings).toBe(3);
+  });
+
+  it('after combining both types sell S, M and XL with the shared stock', async () => {
+    await doCombine(A, [B]);
+    expect(await listed(A)).toEqual([
+      ['Adult', 'M', 3],
+      ['Adult', 'S', 4],
+      ['Adult', 'XL', 2],
+      ['Big Boss', 'M', 3],
+      ['Big Boss', 'S', 4],
+      ['Big Boss', 'XL', 2],
+    ]);
+    await expectVariantsOk();
+    await expectBootNoOp();
+  });
+
+  it('a shopper can buy S under Big Boss and XL under Adult, from one shared stock', async () => {
+    const c1 = await addToCart(A, { category: bigBoss, size: 'S', Quantity: 1 });
+    const c2 = await addToCart(A, { category: adult, size: 'XL', Quantity: 1 });
+    await placeOrder([c1.id]);
+    await placeOrder([c2.id]);
+    expect(await grid(A)).toEqual([
+      ['Black', 'M', 3],
+      ['Black', 'S', 3],
+      ['Black', 'XL', 1],
+    ]);
+    expect((await listed(A)).filter((r) => r[1] === 'S')).toEqual([
+      ['Adult', 'S', 3],
+      ['Big Boss', 'S', 3],
+    ]);
+    await expectVariantsOk();
+  });
+});
+
+describe('the admin picks the photos', () => {
+  let A: number;
+  let B: number;
+  let aFeatured: string;
+  let bFeatured: string;
+  let a1: { id: number; file: string };
+  let b1: { id: number; file: string };
+  let b2: { id: number; file: string };
+  let preview: any;
+
+  beforeAll(async () => {
+    A = await oldProduct('Black Comet Tee', 'Black', [[men, [['S', 2]]]]);
+    B = await oldProduct('White Comet Tee', 'White', [[men, [['S', 2]]]]);
+    a1 = await addPicture(A);
+    b1 = await addPicture(B);
+    b2 = await addPicture(B);
+    aFeatured = (await row(A)).filename;
+    bFeatured = (await row(B)).filename;
+    preview = await combine.preview({ mainId: A, otherIds: [B] });
+  });
+
+  it('preview offers every photo once, the main card photo locked', () => {
+    expect(preview.photos.map((p) => [p.filename, p.locked])).toEqual([
+      [aFeatured, true],
+      [a1.file, false],
+      [bFeatured, false],
+      [b1.file, false],
+      [b2.file, false],
+    ]);
+  });
+
+  it('refuses to drop the main card photo or a photo of another product; nothing changed', async () => {
+    const before = await snapshot();
+    await expect(
+      combine.combine({ mainId: A, otherIds: [B], fingerprint: preview.fingerprint, dropPhotos: [aFeatured] }),
+    ).rejects.toThrow(/featured photo always stays/);
+    await expect(
+      combine.combine({ mainId: A, otherIds: [B], fingerprint: preview.fingerprint, dropPhotos: ['not-here.png'] }),
+    ).rejects.toThrow(/not photos of these products/);
+    await expect(
+      combine.combine({ mainId: A, otherIds: [B], fingerprint: preview.fingerprint, dropPhotos: 'x' }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      combine.combine({ mainId: A, otherIds: [B], fingerprint: preview.fingerprint, dropPhotos: [5] }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('unticked photos are left out (the files stay on disk), the rest show', async () => {
+    const res = await combine.combine({
+      mainId: A,
+      otherIds: [B],
+      fingerprint: preview.fingerprint,
+      dropPhotos: [a1.file, bFeatured, b1.file],
+    });
+    expect(res.audit.changes.droppedPhotos).toEqual([a1.file, bFeatured, b1.file]);
+    const details: any = await admin.getProductDetails(await slugOf(A));
+    const all = details.colours.flatMap((c) => c.pictures.map((p) => p.filename));
+    const own = (await q(`SELECT filename FROM "product-pictures" WHERE "productId" = $1 ORDER BY id`, [A])).map(
+      (r) => r.filename,
+    );
+    expect([...all, ...own]).toContain(b2.file);
+    for (const gone of [a1.file, bFeatured, b1.file]) {
+      expect([...all, ...own]).not.toContain(gone);
+      expect(fs.existsSync(join(UPLOADS, gone))).toBe(true);
+    }
+    expect((await row(A)).filename).toBe(aFeatured);
     await expectVariantsOk();
   });
 });

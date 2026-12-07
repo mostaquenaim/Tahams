@@ -17,11 +17,16 @@ products. The admin screen asks the admin to confirm that a backup exists.
    good (`product_combine_dismissal`, keyed by its sorted product ids).
 2. **Choose by hand**: search any product and build a group.
 3. **Review** (`POST /admin/combine-products/preview`) shows what will happen:
-   new and shared colours, the stock of every shared colour x size, price
-   changes and what moves. Nothing is saved.
-4. **Combine** (`POST /admin/combine-products`) needs the preview's
-   `fingerprint`, and `acceptPriceChanges: true` when a price changes.
-5. The result offers a recount list (CSV) of every size that two products both
+   new and shared colours, the stock of every shared colour x size, the sizes
+   each product type gains, every photo (`photos`), price changes and what
+   moves. Nothing is saved.
+4. In the review the admin clicks photos to leave them out (near-duplicate
+   uploads). The main product's featured photo (`product.filename` and its
+   `isThumbnail` row) is locked: change it in the product form.
+5. **Combine** (`POST /admin/combine-products`) needs the preview's
+   `fingerprint`, `acceptPriceChanges: true` when a price changes, and
+   `dropPhotos`: the files of the photos left out (optional).
+6. The result offers a recount list (CSV) of every size that two products both
    held.
 
 Permissions: reading and previewing need `products:edit`; combining needs
@@ -41,8 +46,8 @@ ones, or sized products with size-less ones.
 - A colour the main product does not have moves over whole: its row, its
   variants (stock, own prices), its photos.
 - A colour both have is the same garment (men's and women's of one design are
-  the same stock). Its sizes are joined, and **the lowest stock wins, never the
-  sum**, because each old product counted the same shelf. A size the main
+  the same stock). Its sizes are joined, and **the highest stock wins, never the
+  sum** (the user's decision, 2026-12-08; it was the lowest before). A size the main
   product had retired comes back with the other product's stock. These sizes
   go on the recount list.
 - Order lines of a joined size are repointed to the main product's variant, so
@@ -56,12 +61,17 @@ main product's selling price is stored as no own price. Any change, and any
 different discount or VAT, is listed and must be accepted.
 
 **Listings** (product types). Types the main product lacks move over;
-duplicates are dropped.
+duplicates are dropped. Then **every type lists every size**: Adult S-3XL +
+Big Boss 4XL-10XL gives both types S-10XL, from the one shared stock. Only
+sizes some product listed and that still sell (a live variant) are added;
+`verify` refuses a result where a type misses a size.
 
 **Photos.** The other product's photos go to its colour when that colour is new
 to the main product; otherwise they become the main product's own photos.
-Photo rows that repeat a file the main product already shows are dropped (the
-files are never deleted).
+Photo rows that repeat a file the main product already shows are dropped, and
+so are the ones the admin left out (`dropPhotos`; the main product's own rows
+too). A file that was not offered in the review refuses the combine. The files
+themselves are never deleted.
 
 **Everything else moves to the main product:** every order and cart line
 (their snapshot of name, colour, size and price stays), wishes, view rows, home
@@ -98,9 +108,10 @@ stock, with `mergedIntoId` and `mergedAt` set.
 
 ## Tests
 
-- `npm test -- combine-plan`: the rules (27 tests).
+- `npm test -- combine-plan`: the rules (36 tests).
 - `npm run test:combine`: end to end on its own database
-  `<DB_NAME>_combine_e2e` (27 tests): colours, lowest stock, lines, carts,
+  `<DB_NAME>_combine_e2e` (33 tests): colours, highest stock, every type lists
+  every size (Adult + Big Boss), the photo choice, lines, carts,
   wishes, home rows, cancel after combine, redirect, guards, price consent,
   fingerprint, blockers, rollback, chains, concurrent orders, suggestions.
 

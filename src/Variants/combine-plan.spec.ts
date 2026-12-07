@@ -176,14 +176,29 @@ describe('planCombine: the same colour (Men and Women of one design)', () => {
   });
   const plan = planCombine(input(w, 1, [2]));
 
-  it('each size keeps the LOWEST number, never the sum', () => {
-    const aS = vOf(w, 1, BLACK, S);
-    expect(plan.variantUpdates).toEqual([{ variantId: aS.id, stock: 3, retired: false }]);
+  it('each size keeps the HIGHEST number, never the sum (main already higher: unchanged)', () => {
+    expect(plan.variantUpdates).toEqual([]);
+  });
+
+  it('the other product\'s higher number is taken', () => {
+    const w2 = world();
+    product(w2, 1, [[BLACK, { [S]: 2, [M]: 4 }]]);
+    product(w2, 2, [[BLACK, { [S]: 9, [M]: 1 }]]);
+    const p2 = planCombine(input(w2, 1, [2]));
+    expect(p2.variantUpdates).toEqual([{ variantId: vOf(w2, 1, BLACK, S).id, stock: 9, retired: false }]);
+    expect(p2.differing.map((d) => [d.size, d.result])).toEqual([['S', 9], ['M', 4]]);
   });
 
   it('lists sizes whose numbers differed for a recount (equal ones are not listed)', () => {
     expect(plan.differing).toEqual([
-      { colour: 'Black', size: 'S', copies: [{ productId: 1, stock: 5 }, { productId: 2, stock: 3 }], result: 3 },
+      { colour: 'Black', size: 'S', copies: [{ productId: 1, stock: 5 }, { productId: 2, stock: 3 }], result: 5 },
+    ]);
+  });
+
+  it('every type lists every size: Men gets XL, Women gets L', () => {
+    expect(plan.listingInserts).toEqual([
+      { categoryId: MEN, sizeId: XL },
+      { categoryId: WOMEN, sizeId: L },
     ]);
   });
 
@@ -240,18 +255,18 @@ describe('planCombine: retired sizes', () => {
 });
 
 describe('planCombine: three products', () => {
-  it('two others with the same new colour: the second folds into the first (lowest)', () => {
+  it('two others with the same new colour: the second folds into the first (highest)', () => {
     const w = world();
     product(w, 1, [[BLACK, { [S]: 5 }]]);
-    const [b] = product(w, 2, [[WHITE, { [S]: 6, [M]: 1 }]]);
-    const [c] = product(w, 3, [[WHITE, { [S]: 2 }]]);
+    const [b] = product(w, 2, [[WHITE, { [S]: 2, [M]: 1 }]]);
+    const [c] = product(w, 3, [[WHITE, { [S]: 6 }]]);
     const plan = planCombine(input(w, 1, [2, 3]));
     expect(plan.colourMoves).toEqual([{ rowId: b, sortOrder: 1 }]);
     expect(plan.emptiedColourRows).toEqual([c]);
     expect(plan.variantMerges).toEqual([{ fromId: vOf(w, 3, WHITE, S).id, intoId: vOf(w, 2, WHITE, S).id }]);
-    expect(plan.variantUpdates).toEqual([{ variantId: vOf(w, 2, WHITE, S).id, stock: 2, retired: false }]);
+    expect(plan.variantUpdates).toEqual([{ variantId: vOf(w, 2, WHITE, S).id, stock: 6, retired: false }]);
     expect(plan.differing).toEqual([
-      { colour: 'White', size: 'S', copies: [{ productId: 2, stock: 6 }, { productId: 3, stock: 2 }], result: 2 },
+      { colour: 'White', size: 'S', copies: [{ productId: 2, stock: 2 }, { productId: 3, stock: 6 }], result: 6 },
     ]);
     expect(plan.placeholderColours).toEqual([{ productId: 2, colorId: WHITE }]);
   });
@@ -383,6 +398,93 @@ describe('planCombine: photos already on the main product', () => {
     const b = w.pictures.filter((p) => p.productId === 2);
     expect(plan.pictureDeletes).toEqual([b[0].id]);
     expect(plan.pictureMoves.map((p) => p.id)).toEqual([b[1].id]);
+  });
+});
+
+describe('planCombine: every type lists every size (Adult + Big Boss)', () => {
+  const ADULT = 200, BIGBOSS = 201;
+  it('both types get the other\'s sizes; a size nobody sells is never added', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5, [M]: 4, [L]: [0, true] }]], { types: [ADULT] });
+    product(w, 2, [[BLACK, { [XL]: 3 }]], { types: [BIGBOSS] });
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.blockers).toEqual([]);
+    // L is retired everywhere: Big Boss does not get it
+    expect(plan.listingInserts).toEqual([
+      { categoryId: ADULT, sizeId: XL },
+      { categoryId: BIGBOSS, sizeId: S },
+      { categoryId: BIGBOSS, sizeId: M },
+    ]);
+    expect(plan.addedSizes).toEqual([
+      { type: `Type #${ADULT}`, sizes: ['XL'] },
+      { type: `Type #${BIGBOSS}`, sizes: ['S', 'M'] },
+    ]);
+  });
+
+  it('nothing to add when every type already lists every size', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]], { types: [ADULT, BIGBOSS] });
+    product(w, 2, [[WHITE, { [S]: 5 }]], { types: [ADULT] });
+    expect(planCombine(input(w, 1, [2])).listingInserts).toEqual([]);
+  });
+
+  it('a type with no sizes (sold without sizes) gets none', () => {
+    const w = world();
+    product(w, 1, [[BLACK, { null: 5 } as any]], { types: [ADULT] });
+    product(w, 2, [[WHITE, { null: 2 } as any]], { types: [BIGBOSS] });
+    expect(planCombine(input(w, 1, [2])).listingInserts).toEqual([]);
+  });
+});
+
+describe('planCombine: the admin picks the photos', () => {
+  const setup = () => {
+    const w = world();
+    product(w, 1, [[BLACK, { [S]: 5 }]], { filename: 'main.jpg', pictures: [['m1.jpg', null], ['m2.jpg', 0]] });
+    product(w, 2, [[WHITE, { [S]: 5 }]], { filename: 'b.jpg', pictures: [['b1.jpg', 0], ['m1.jpg', null]] });
+    return w;
+  };
+
+  it('offers every photo once, the main card photo locked, in show order', () => {
+    const plan = planCombine(input(setup(), 1, [2]));
+    expect(plan.photos.map((p) => [p.filename, p.productId, p.colour, p.locked])).toEqual([
+      ['main.jpg', 1, null, true],
+      ['m1.jpg', 1, null, false],
+      ['m2.jpg', 1, 'Black', false],
+      ['b.jpg', 2, 'White', false],
+      ['b1.jpg', 2, 'White', false],
+    ]);
+  });
+
+  it('unticked photos are left out: others\' rows deleted, featured not inserted, main rows deleted', () => {
+    const w = setup();
+    const plan = planCombine(input(w, 1, [2]), { dropPhotos: ['b.jpg', 'b1.jpg', 'm2.jpg'] });
+    expect(plan.blockers).toEqual([]);
+    expect(plan.pictureInserts).toEqual([]);
+    expect(plan.pictureMoves).toEqual([]);
+    const id = (pid: number, f: string) => w.pictures.find((p) => p.productId === pid && p.filename === f).id;
+    expect(plan.pictureDeletes.sort()).toEqual([id(1, 'm2.jpg'), id(2, 'b1.jpg'), id(2, 'm1.jpg')].sort());
+  });
+
+  it('nothing unticked: same as before (only duplicates dropped)', () => {
+    const w = setup();
+    const plan = planCombine(input(w, 1, [2]));
+    expect(plan.pictureInserts.map((p) => p.filename)).toEqual(['b.jpg']);
+    expect(plan.pictureMoves.length).toBe(1);
+    expect(plan.pictureDeletes).toEqual([w.pictures.find((p) => p.productId === 2 && p.filename === 'm1.jpg').id]);
+  });
+
+  it('refuses to drop the main card photo, a featured row, or a photo that was not offered', () => {
+    const w = setup();
+    expect(planCombine(input(w, 1, [2]), { dropPhotos: ['main.jpg'] }).blockers).toEqual([
+      expect.stringMatching(/featured photo always stays/),
+    ]);
+    w.pictures.find((p) => p.filename === 'm2.jpg').isThumbnail = true;
+    expect(planCombine(input(w, 1, [2]), { dropPhotos: ['m2.jpg'] }).blockers).toEqual([
+      expect.stringMatching(/featured photo always stays/),
+    ]);
+    expect(planCombine(input(w, 1, [2]), { dropPhotos: ['elsewhere.jpg'] }).blockers).toEqual([
+      expect.stringMatching(/not photos of these products/),
+    ]);
   });
 });
 
