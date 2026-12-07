@@ -6,6 +6,7 @@ import { BuyingHistoryEntity } from './buyingHistory.entity';
 import { CouponEntity } from './coupon.entity';
 import { SubSubCategoryEntity } from './subSubCategory.entity';
 import { ReturnEntity } from './return.entity';
+import { ProductVariantEntity } from './product-variant.entity';
 
 @Entity('cart')
 export class CartsEntity {
@@ -64,6 +65,19 @@ export class CartsEntity {
     // One unit's price at checkout, not rounded (price - discount + vat).
     @Column({ type: 'double precision', nullable: true })
     unitPrice: number | null
+
+    // The variant (colour + size) this line sells from: its stock is taken at
+    // checkout and put back on cancel/return. NULL for lines whose variant
+    // went with a deleted product, or that phase 2 could not match when it
+    // linked the old lines (docs/PRODUCT_VARIANTS.md).
+    // No inverse relation: synchronize only adds this column and its key.
+    @ManyToOne(() => ProductVariantEntity, { nullable: true, onDelete: 'SET NULL' })
+    variant: ProductVariantEntity | null
+
+    // Colour name when the line was added (ProductName also starts with it).
+    // NULL for lines added before phase 2 and for products without a colour.
+    @Column({ type: 'varchar', nullable: true })
+    colorName: string | null
 
     @ManyToOne(() => SubSubCategoryEntity, (category) => category.carts)
     category: SubSubCategoryEntity

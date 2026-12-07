@@ -11,11 +11,12 @@ import {
 import { ProductEntity } from './product.entity';
 import { ColorEntity } from './colors.entity';
 
-// One colour a product is sold in. Its variants (size x category) hang off it.
+// One colour a product is sold in. Its variants (one per size) hang off it,
+// and so can product pictures (productPicture.productColor).
 //
-// Phase 1 of the product-variants rollout (see docs/PRODUCT_VARIANTS.md):
-// every product has exactly one of these, mirrored from product.color by
-// VariantSyncService. Nothing reads it yet.
+// Products made before phase 2 have exactly one, carrying product.color
+// (NULL when the product has no colour). product.color keeps pointing at the
+// FIRST colour (lowest sortOrder), so everything that reads it still works.
 //
 // Deliberately NO inverse relation on ProductEntity / ColorEntity: adding one
 // would make `synchronize` touch those tables. This entity only creates its
@@ -32,13 +33,19 @@ export class ProductColorEntity {
   product: ProductEntity;
 
   // Nullable: a product saved without a colour still gets a row, so its
-  // variants have a parent. CASCADE mirrors product.color: a colour can only
-  // be deleted once no product uses it, and then no mirror row uses it either.
-  @ManyToOne(() => ColorEntity, { nullable: true, onDelete: 'CASCADE' })
+  // variants have a parent. RESTRICT (phase 2): the variants under this row
+  // hold real stock, so deleting a colour some product is sold in must be
+  // refused, never take that stock with it (product.color already refuses).
+  @ManyToOne(() => ColorEntity, { nullable: true, onDelete: 'RESTRICT' })
   color: ColorEntity | null;
 
   @Column({ default: 0 })
   sortOrder: number;
+
+  // The admin removed this colour. Kept, because its variants are on order
+  // lines; all its variants are retired too.
+  @Column({ default: false })
+  retired: boolean;
 
   @CreateDateColumn({ type: 'timestamp' })
   createdAt: Date;
