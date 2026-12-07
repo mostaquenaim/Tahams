@@ -27,6 +27,16 @@ export class ReturnEntity {
     @Column({ type: 'int', nullable: true })
     amountRemoved: number | null
 
+    // Set when an admin rejects the request: nothing on the order or in stock
+    // changes, the request just stops being pending. A request is pending
+    // while it is neither approved nor rejected.
+    @Column({ type: 'timestamptz', nullable: true })
+    rejectedAt: Date | null
+
+    // Why it was rejected (optional, staff-written).
+    @Column({ type: 'varchar', length: 500, nullable: true })
+    rejectNote: string | null
+
     @ManyToOne(() => CartsEntity, (cart) => cart.returns)
     cart: CartsEntity
 }

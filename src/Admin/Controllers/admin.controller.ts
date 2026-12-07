@@ -309,6 +309,18 @@ export class AdminController {
     return this.adminService.updateApproveReq(updateObj.id);
   }
 
+  // reject req: { id, note? }. Changes nothing on the order or in stock.
+  @RequirePermissions(P.RETURNS_PROCESS)
+  @Patch('reject-request')
+  async rejectRequest(@Req() req, @Body() body) {
+    const { data, audit } = await this.adminService.rejectRequest(
+      body?.id,
+      body?.note,
+    );
+    req.audit = audit;
+    return data;
+  }
+
   // update product
   @RequirePermissions(P.PRODUCTS_EDIT)
   @Put('update-product/:id')
