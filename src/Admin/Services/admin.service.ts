@@ -71,6 +71,7 @@ import { CustomerActivityEntity } from 'src/Global/Entities/customer-activity.en
 import { expectedDeliveryFee } from '../delivery-fees';
 import {
   cameBackInStock,
+  cartLimitMessage,
   inStockAfterEdit,
   isValidLineQuantity,
   lineLabel,
@@ -94,7 +95,7 @@ import {
   lineTotalFor,
   LinePricing,
   snapshotForOldLine,
-  unitPriceOf,
+  chargedUnitPriceOf,
 } from '../order-totals';
 import { BUILT_IN_ROLES } from 'src/Rbac/permissions';
 import { RbacService } from 'src/Rbac/rbac.service';
@@ -5161,11 +5162,13 @@ export class AdminService implements OnModuleInit {
       cart.restockedQuantity = 0;
       // Linked to the variant it took stock from (older lines had none).
       cart.variant = { id: stockRowId } as any;
-      const unit = unitPriceOf({
+      // Whole taka per unit (order-totals.ts chargedUnitPriceOf), so the
+      // line is exactly unit x quantity, as the storefront shows it.
+      const unit = chargedUnitPriceOf({
         ...cart.product,
         sellingPrice: basePriceOf(cart.product.sellingPrice, priceOverride),
       });
-      cart.totalPrice = Math.ceil(unit * cart.Quantity);
+      cart.totalPrice = unit * Number(cart.Quantity);
       // The line as ordered, kept when items are later cancelled/returned.
       cart.unitPrice = unit;
       cart.orderedQuantity = Number(cart.Quantity);
@@ -5183,6 +5186,21 @@ export class AdminService implements OnModuleInit {
       );
     }
     return true;
+  }
+
+  // Units of one variant in a shopper's cart, not yet ordered.
+  private async unboughtInCart(
+    manager: EntityManager,
+    email: string,
+    variantId: number,
+  ): Promise<number> {
+    const [row] = await manager.query(
+      `SELECT COALESCE(SUM(c."Quantity"), 0)::int AS n
+         FROM cart c JOIN users u ON u.id = c."customerId"
+        WHERE u.email = $1 AND c."variantId" = $2 AND c."isBought" = false`,
+      [email, variantId],
+    );
+    return Number(row?.n) || 0;
   }
 
   // change the quantity of a cart item that hasn't been ordered yet.
@@ -5224,11 +5242,20 @@ export class AdminService implements OnModuleInit {
         HttpStatus.CONFLICT,
       );
     }
-    if (qty > variant.stock) {
+    if (!(variant.stock > 0)) {
       throw new HttpException(
-        variant.stock > 0
-          ? `Only ${variant.stock} left in stock.`
-          : `Sorry, ${label} is sold out.`,
+        `Sorry, ${label} is sold out.`,
+        HttpStatus.CONFLICT,
+      );
+    }
+    // Other lines of the same colour and size in this cart count too
+    // (checkout adds them up).
+    const others =
+      (await this.unboughtInCart(this.cartRepo.manager, email, variant.id)) -
+      (Number(cart.Quantity) || 0);
+    if (qty + Math.max(0, others) > variant.stock) {
+      throw new HttpException(
+        cartLimitMessage(variant.stock, Math.max(0, others)),
         HttpStatus.CONFLICT,
       );
     }
@@ -5272,11 +5299,30 @@ export class AdminService implements OnModuleInit {
       },
     );
     // A sold-out colour and size can't be added (checkout would refuse it
-    // anyway; this says so at once). More than the stock is left to the
-    // product page and checkout: a cart doesn't hold stock.
+    // anyway; this says so at once).
     if (!(Number(variant.stock) > 0)) {
       throw new HttpException(
         'Sorry, this size is sold out in that colour.',
+        HttpStatus.CONFLICT,
+      );
+    }
+    // Nor more than is in stock, counting what this shopper's cart already
+    // holds of the same colour and size: adding 10 twice with 10 left used
+    // to fill the cart with 20 that checkout then refused. Advisory (a cart
+    // doesn't hold stock; checkout re-checks atomically). Buy now checks
+    // out only the new line, so only that line counts.
+    const left = Number(variant.stock);
+    const inCart =
+      myDto?.customerEmail && myDto?.buyNow !== true
+        ? await this.unboughtInCart(
+            this.cartRepo.manager,
+            myDto.customerEmail,
+            variant.id,
+          )
+        : 0;
+    if (Number(myDto.Quantity) + inCart > left) {
+      throw new HttpException(
+        cartLimitMessage(left, inCart),
         HttpStatus.CONFLICT,
       );
     }

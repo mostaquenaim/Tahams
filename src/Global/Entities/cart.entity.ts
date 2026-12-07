@@ -62,7 +62,9 @@ export class CartsEntity {
     @Column({ type: 'int', nullable: true })
     orderedTotalPrice: number | null
 
-    // One unit's price at checkout, not rounded (price - discount + vat).
+    // One unit's price at checkout (price - discount + vat). Whole taka for
+    // lines ordered since unit prices were rounded up (order-totals.ts
+    // chargedUnitPriceOf); older lines hold the unrounded price.
     @Column({ type: 'double precision', nullable: true })
     unitPrice: number | null
 

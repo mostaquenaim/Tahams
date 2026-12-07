@@ -130,6 +130,18 @@ export function notEnoughStockMessage(
   return `Sorry, only ${available} of ${label} left in stock, and your order has ${requested}. Please lower the quantity in your cart.`;
 }
 
+/** Adding to the cart (or raising a cart line) would go past the stock.
+ * `inCart`: units of the same colour and size already in the cart. */
+export function cartLimitMessage(left: number, inCart: number) {
+  if (inCart <= 0) {
+    return `Sorry, only ${left} left in this size.`;
+  }
+  if (inCart >= left) {
+    return `Your cart already has all ${left} left in this size.`;
+  }
+  return `Sorry, only ${left} left in this size, and your cart already has ${inCart}. You can add ${left - inCart} more.`;
+}
+
 export const noLongerAvailableMessage = (label: string) =>
   `Sorry, ${label} is no longer available. Please remove it from your cart.`;
 

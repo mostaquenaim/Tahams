@@ -1,9 +1,56 @@
 import {
+  chargedUnitPriceOf,
   hasShipped,
   lineTotalFor,
   snapshotForOldLine,
   unitPriceOf,
 } from './order-totals';
+
+describe('chargedUnitPriceOf', () => {
+  it('rounds one unit up to whole taka (audit #3: ৳390.72 is ৳391 everywhere)', () => {
+    expect(
+      chargedUnitPriceOf({ sellingPrice: 444, discountPercentage: 12, vatPercentage: 0 }),
+    ).toBe(391);
+    expect(
+      chargedUnitPriceOf({ sellingPrice: 999, discountPercentage: 10, vatPercentage: 5 }),
+    ).toBe(950);
+  });
+
+  it('a whole price stays as it is, float noise included', () => {
+    expect(
+      chargedUnitPriceOf({ sellingPrice: 1000, discountPercentage: 5, vatPercentage: 0 }),
+    ).toBe(950);
+    expect(
+      chargedUnitPriceOf({ sellingPrice: 1170, discountPercentage: 7, vatPercentage: 0 }),
+    ).toBe(1089); // 1088.1
+    // 0.1 + 0.2 style float noise must not add a taka: whenever the exact
+    // price is whole, the unit is exactly that
+    for (let price = 100; price <= 3000; price += 7) {
+      for (const d of [0, 5, 10, 15, 20, 25, 30, 50]) {
+        const exact = (price * (100 - d)) / 100;
+        const unit = chargedUnitPriceOf({
+          sellingPrice: price,
+          discountPercentage: d,
+          vatPercentage: 0,
+        });
+        expect(Number.isInteger(unit)).toBe(true);
+        expect(unit).toBeGreaterThanOrEqual(exact - 1e-6);
+        expect(unit - exact).toBeLessThan(1);
+      }
+    }
+  });
+
+  it('new lines priced from it: unit x quantity, and returns take off whole units', () => {
+    const unit = chargedUnitPriceOf({
+      sellingPrice: 444,
+      discountPercentage: 12,
+      vatPercentage: 0,
+    });
+    const p = { orderedQuantity: 10, orderedTotalPrice: unit * 10, unitPrice: unit };
+    expect(p.orderedTotalPrice).toBe(3910);
+    expect(lineTotalFor(p, 7)).toBe(391 * 7);
+  });
+});
 
 describe('unitPriceOf', () => {
   it('is price - discount + vat, unrounded, the same maths as checkout', () => {
