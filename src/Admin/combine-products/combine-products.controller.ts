@@ -14,8 +14,9 @@ export class CombineProductsController {
   @RequirePermissions(P.PRODUCTS_EDIT)
   @Get('suggestions')
   @Header('Cache-Control', 'no-store')
-  suggestions() {
-    return this.combine.suggestions();
+  // ?sameColour=1: only products with exactly the same colours together
+  suggestions(@Query('sameColour') sameColour?: string) {
+    return this.combine.suggestions({ sameColour: sameColour === '1' || sameColour === 'true' });
   }
 
   @RequirePermissions(P.PRODUCTS_EDIT)
