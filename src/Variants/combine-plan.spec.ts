@@ -518,19 +518,25 @@ describe('suggestions', () => {
     expect(designName('Redemption Tee', colours)).toBe('redemption tee');
   });
 
+  const B = 1;
+  const W = 2;
+  const p = (id: number, name: string, colourIds: (number | null)[], extra = {}) => ({
+    id, name, mergedIntoId: null, couples: false, colourIds, ...extra,
+  });
+
   it('groups 2+ products, leaves out combined / Couples / dismissed ones', () => {
     const groups = suggestGroups(
       [
-        { id: 3, name: 'White Signature Drop', mergedIntoId: null, couples: false },
-        { id: 1, name: 'Black Signature Drop', mergedIntoId: null, couples: false },
-        { id: 2, name: 'Doomsday Hoodie Men', mergedIntoId: null, couples: false },
-        { id: 4, name: 'Doomsday Hoodie Women', mergedIntoId: null, couples: false },
-        { id: 5, name: 'Doomsday Hoodie', mergedIntoId: 2, couples: false },
-        { id: 6, name: 'Solo Tee', mergedIntoId: null, couples: false },
-        { id: 7, name: 'Love Couple Tee Red', mergedIntoId: null, couples: true },
-        { id: 8, name: 'Love Couple Tee Black', mergedIntoId: null, couples: true },
-        { id: 9, name: 'Black', mergedIntoId: null, couples: false },
-        { id: 10, name: 'White', mergedIntoId: null, couples: false },
+        p(3, 'White Signature Drop', [W]),
+        p(1, 'Black Signature Drop', [B]),
+        p(2, 'Doomsday Hoodie Men', [B]),
+        p(4, 'Doomsday Hoodie Women', [B]),
+        p(5, 'Doomsday Hoodie', [B], { mergedIntoId: 2 }),
+        p(6, 'Solo Tee', [B]),
+        p(7, 'Love Couple Tee Red', [B], { couples: true }),
+        p(8, 'Love Couple Tee Black', [B], { couples: true }),
+        p(9, 'Black', [B]),
+        p(10, 'White', [B]),
       ],
       colours,
     );
@@ -539,13 +545,36 @@ describe('suggestions', () => {
       { key: '1,3', design: 'signature drop', productIds: [1, 3] },
     ]);
     const dismissed = suggestGroups(
-      [
-        { id: 1, name: 'Black Signature Drop', mergedIntoId: null, couples: false },
-        { id: 3, name: 'White Signature Drop', mergedIntoId: null, couples: false },
-      ],
+      [p(1, 'Black Signature Drop', [B]), p(3, 'Black Signature Drop', [B])],
       colours,
       new Set(['1,3']),
     );
     expect(dismissed).toEqual([]);
+  });
+
+  it('sameColour: never puts different colours together (only size / Men-Women differences)', () => {
+    const groups = suggestGroups(
+      [
+        p(1, 'Black Signature Drop', [B]),
+        p(2, 'White Signature Drop', [W]),
+        p(3, 'Signature Drop Men', [B]),
+        p(4, 'Signature Drop Women', [W]),
+        p(5, 'Raven Tee', [B, W]),
+        p(6, 'Raven Tee', [W, B]),
+        p(7, 'Raven Tee', [B]),
+        p(8, 'Plain Tee', [null]),
+        p(9, 'Plain Tee', []),
+        p(10, 'Plain Tee', [B]),
+      ],
+      colours,
+      new Set(),
+      { sameColour: true },
+    );
+    expect(groups).toEqual([
+      { key: '8,9', design: 'plain tee', productIds: [8, 9] },
+      { key: '5,6', design: 'raven tee', productIds: [5, 6] },
+      { key: '1,3', design: 'signature drop', productIds: [1, 3] },
+      { key: '2,4', design: 'signature drop', productIds: [2, 4] },
+    ]);
   });
 });

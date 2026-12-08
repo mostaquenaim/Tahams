@@ -732,27 +732,40 @@ export interface SuggestProduct {
   name: string;
   mergedIntoId: number | null;
   couples: boolean;
+  // the colours it sells (null = "No colour"); used by `sameColour`
+  colourIds?: (number | null)[];
 }
 
+const colourSetKey = (ids: (number | null)[]) => {
+  const list = [...new Set((ids.length ? ids : [null]).map((c) => (c === null ? 'none' : String(c))))];
+  return list.sort().join('+');
+};
+
 /**
- * Groups of 2+ products with the same design name. Combined and Couples
- * products are left out; `dismissed` = keys the admin said "not the same"
- * to (a key is the sorted ids, so a new product joining brings it back).
+ * Groups of 2+ products with the same design name. With `sameColour` a group
+ * also needs exactly the same colours, so a suggestion is one garment split
+ * up by size / Men-Women line only (the admin's "Same colour only" filter).
+ * Combined and Couples products are left out; `dismissed` = keys the admin
+ * said "not the same" to (a key is the sorted ids, so a new product joining
+ * brings it back).
  */
 export function suggestGroups(
   products: SuggestProduct[],
   colourNames: string[],
   dismissed: Set<string> = new Set(),
+  { sameColour = false }: { sameColour?: boolean } = {},
 ): { key: string; design: string; productIds: number[] }[] {
   const groups = new Map<string, number[]>();
   for (const p of products) {
     if (p.mergedIntoId !== null || p.couples) continue;
     const design = designName(p.name, colourNames);
     if (design.replace(/\s/g, '').length < 3) continue;
-    groups.set(design, [...(groups.get(design) || []), p.id]);
+    const k = sameColour ? `${design}|${colourSetKey(p.colourIds || [])}` : `${design}|`;
+    groups.set(k, [...(groups.get(k) || []), p.id]);
   }
   const out = [];
-  for (const [design, idsRaw] of groups) {
+  for (const [k, idsRaw] of groups) {
+    const design = k.slice(0, k.lastIndexOf('|'));
     const productIds = [...idsRaw].sort((a, b) => a - b);
     if (productIds.length < 2) continue;
     const key = productIds.join(',');

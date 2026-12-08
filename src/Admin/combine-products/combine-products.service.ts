@@ -109,10 +109,15 @@ export class CombineProductsService {
   }
 
   /** Groups of products that look like one design, best main product first. */
-  async suggestions() {
+  async suggestions({ sameColour = false }: { sameColour?: boolean } = {}) {
     const m = this.ds.manager;
     const products = await m.query(
-      `SELECT p.id, p.name, p."mergedIntoId", ${COUPLES_SQL} AS couples FROM product p`,
+      `SELECT p.id, p.name, p."mergedIntoId", ${COUPLES_SQL} AS couples,
+              p."colorId",
+              COALESCE((SELECT array_agg(DISTINCT COALESCE(pc."colorId", 0))
+                          FROM product_color pc
+                         WHERE pc."productId" = p.id AND NOT pc.retired), '{}') AS "colourIds"
+         FROM product p`,
     );
     const colourNames = (await m.query(`SELECT name FROM colors`)).map((r) => r.name);
     const dismissed = new Set<string>(
@@ -124,9 +129,15 @@ export class CombineProductsService {
         name: p.name,
         mergedIntoId: nn(p.mergedIntoId),
         couples: !!p.couples,
+        // live colour rows (0 = a "No colour" row); a product without any
+        // uses its old single colour
+        colourIds: (p.colourIds || []).length
+          ? p.colourIds.map((c) => (n(c) === 0 ? null : n(c)))
+          : [nn(p.colorId)],
       })),
       colourNames,
       dismissed,
+      { sameColour },
     );
     const cards = new Map(
       (await this.productCards(m, groups.flatMap((g) => g.productIds))).map((c) => [c.id, c]),

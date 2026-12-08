@@ -841,6 +841,25 @@ describe('suggestions', () => {
     expect(await has([A, B, C])).toBe(true);
   });
 
+  it('sameColour: only products with the same colours, read from their live colour rows', async () => {
+    const A = await oldProduct('Black Zephyr Tee', 'Black', [[men, [['S', 1]]]]);
+    const B = await oldProduct('Zephyr Tee Women', 'Black', [[women, [['M', 1]]]]);
+    const C = await oldProduct('White Zephyr Tee', 'White', [[men, [['S', 1]]]]);
+    const D = await oldProduct('Zephyr Tee', 'Black', [[men, [['L', 1]]]]);
+    // D's colour was changed to White in the product form: its colour row says
+    // White, though the old product.colorId still says Black
+    await q(`UPDATE product_color SET "colorId" = $1 WHERE "productId" = $2`, [color.White, D]);
+    const groupsOf = async (sameColour?: boolean) =>
+      (await combine.suggestions(sameColour === undefined ? undefined : { sameColour }))
+        .filter((g) => g.design === 'zephyr tee')
+        .map((g) => g.products.map((p) => p.id).sort((a, b) => a - b));
+    // default (filter off): unchanged, all colours together
+    expect(await groupsOf()).toEqual([[A, B, C, D].sort((a, b) => a - b)]);
+    expect(await groupsOf(false)).toEqual([[A, B, C, D].sort((a, b) => a - b)]);
+    // filter on: Black (Men + Women) and White apart
+    expect((await groupsOf(true)).sort((x, y) => x[0] - y[0])).toEqual([[A, B], [C, D]]);
+  });
+
   it('search finds products by name or id, not combined ones', async () => {
     const found = await combine.search('Raven');
     expect(found.map((p) => p.name)).toEqual(['Black Raven Tee']);
