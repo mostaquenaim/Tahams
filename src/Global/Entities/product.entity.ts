@@ -102,6 +102,12 @@ export class ProductEntity {
   @Column({ default: false })
   publishable: boolean;
 
+  // Badge on the product's photos (storefront): 'kids', 'toddler' or none.
+  // Set on the product form; filled once for existing products from their
+  // product types (src/Admin/age-badge).
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  ageBadge: 'kids' | 'toddler' | null;
+
   @Column({ default: 0 })
   totalViews: number;
 

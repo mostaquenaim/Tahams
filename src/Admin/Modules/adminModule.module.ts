@@ -82,6 +82,7 @@ import { NavMenuMigrationEntity } from "src/Global/Entities/nav-menu-migration.e
 import { MenuController } from "../menu/menu.controller";
 import { MenuService } from "../menu/menu.service";
 import { MenuMigration } from "../menu/menu-migration";
+import { AgeBadgeMigration } from "../age-badge/age-badge";
 // dotenv.config();
 
 @Module({
@@ -185,6 +186,7 @@ import { MenuMigration } from "../menu/menu-migration";
         CombineProductsService,
         MenuService,
         MenuMigration,
+        AgeBadgeMigration,
     ],
 })
 

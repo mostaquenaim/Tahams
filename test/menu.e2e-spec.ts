@@ -548,6 +548,64 @@ describe('moves', () => {
   });
 });
 
+describe('photo badge: one-time fill for existing products (src/Admin/age-badge)', () => {
+  it('Kids / Toddler from the product types\' names; both -> Kids (reported); a set badge is kept; runs once', async () => {
+    // by now the kids series are "Kids - Boys" etc.; add a toddler category
+    const [{ id: toddlerCat }] = await ds.query(
+      `INSERT INTO "sub-category" (name, "categoryId") VALUES ('Summer', $1) RETURNING id`,
+      [S.toddlerMen],
+    );
+    const [{ id: romper }] = await ds.query(
+      `INSERT INTO "sub-sub-category" (name, "categoryId") VALUES ('Romper', $1) RETURNING id`,
+      [toddlerCat],
+    );
+    const [{ id: sizeId }] = await ds.query(`INSERT INTO size (name) VALUES ('Badge S') RETURNING id`);
+    let n = 0;
+    const product = async (typeIds: number[], badge: string | null = null) => {
+      n += 1;
+      const [{ id }] = await ds.query(
+        `INSERT INTO product (name, "serialNo", description, "productId", "ageBadge") VALUES ($1, $1, 'e2e', $1, $2) RETURNING id`,
+        [`badge-${n}`, badge],
+      );
+      for (const t of typeIds) {
+        await ds.query(`INSERT INTO product_size_category ("productId", "categoryId", "sizeId") VALUES ($1, $2, $3)`, [id, t, sizeId]);
+      }
+      return id as number;
+    };
+    const kids = await product([T.kidsHalf]); // series "Kids - Boys"
+    const toddler = await product([romper]); // series "Toddler - Boys"
+    const both = await product([T.kidsHalf, romper]);
+    const adult = await product([T.half, T.polo]);
+    const none = await product([]);
+    const kept = await product([T.kidsHalf], 'toddler'); // already chosen by an admin
+    const { AgeBadgeMigration } = await import('src/Admin/age-badge/age-badge');
+    const migration = app.get(AgeBadgeMigration);
+
+    await ds.query(`DELETE FROM nav_menu_migration WHERE name = 'age-badge-v1'`);
+    const result = await migration.run();
+    expect(result).toEqual({ kids: 2, toddler: 1, both: [both] });
+    const badges = async () =>
+      Object.fromEntries(
+        (await ds.query(`SELECT id, "ageBadge" FROM product WHERE id = ANY($1)`, [[kids, toddler, both, adult, none, kept]])).map(
+          (r) => [r.id, r.ageBadge],
+        ),
+      );
+    expect(await badges()).toEqual({
+      [kids]: 'kids',
+      [toddler]: 'toddler',
+      [both]: 'kids',
+      [adult]: null,
+      [none]: null,
+      [kept]: 'toddler',
+    });
+
+    // once only: an admin's later choice is never overwritten
+    await ds.query(`UPDATE product SET "ageBadge" = NULL WHERE id = $1`, [kids]);
+    expect(await migration.run()).toBeNull();
+    expect((await badges())[kids]).toBeNull();
+  });
+});
+
 describe('storefront data', () => {
   it('view-product-categories: every series with its group, hidden ones included', async () => {
     const res = await request(http).get('/api/admin/view-product-categories');

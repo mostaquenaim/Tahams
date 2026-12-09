@@ -335,7 +335,7 @@ describe('a new colour: "Black Raven Tee" + "White Raven Tee"', () => {
     bPic = await addPicture(B);
     bFeatured = (await row(B)).filename;
     await q(`UPDATE product SET "salesCount" = 4, "totalViews" = 10 WHERE id = $1`, [A]);
-    await q(`UPDATE product SET "salesCount" = 3, "totalViews" = 7 WHERE id = $1`, [B]);
+    await q(`UPDATE product SET "salesCount" = 3, "totalViews" = 7, "ageBadge" = 'kids' WHERE id = $1`, [B]);
 
     // an order of B (stock taken), an open cart line on B
     const bought = await addToCart(B, { category: women, size: 'S', Quantity: 2 });
@@ -398,6 +398,7 @@ describe('a new colour: "Black Raven Tee" + "White Raven Tee"', () => {
     expect(a.colorId).toBe(color.Black);
     expect(a.salesCount).toBe(salesBefore); // 4 + 3 + B's order placed above
     expect(a.totalViews).toBe(17);
+    expect(a.ageBadge).toBe('kids'); // A had no badge: it takes B's
     expect(a.publishable).toBe(true);
     expect(a.ifStock).toBe(true);
   });
