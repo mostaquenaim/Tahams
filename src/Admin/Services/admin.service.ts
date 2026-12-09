@@ -1239,6 +1239,9 @@ export class AdminService implements OnModuleInit {
         .leftJoinAndSelect('product.productPictures', 'productPicture')
         .leftJoinAndSelect('product.pscs', 'psc')
         .leftJoinAndSelect('psc.category', 'category')
+        // series and category: the storefront's Kids / Toddler badge
+        .leftJoinAndSelect('category.category', 'series')
+        .leftJoinAndSelect('series.category', 'mainCategory')
         .leftJoinAndSelect('psc.size', 'size')
         .where('category.id = :catId', { catId: category })
         .andWhere('product.id != :excludeId', { excludeId })
@@ -1318,6 +1321,9 @@ export class AdminService implements OnModuleInit {
         .leftJoinAndSelect('product.productPictures', 'productPicture')
         .leftJoinAndSelect('product.pscs', 'psc')
         .leftJoinAndSelect('psc.category', 'subSubCategory')
+        // series and category: the storefront's Kids / Toddler badge
+        .leftJoinAndSelect('subSubCategory.category', 'series')
+        .leftJoinAndSelect('series.category', 'mainCategory')
         .leftJoinAndSelect('psc.size', 'size')
         .where('product.id IN (:...ids)', { ids })
         .orderBy('product.createdAt', 'DESC')
@@ -2179,6 +2185,9 @@ export class AdminService implements OnModuleInit {
         .leftJoinAndSelect('product.productPictures', 'productPicture')
         .leftJoinAndSelect('product.pscs', 'psc')
         .leftJoinAndSelect('psc.category', 'subSubCategory')
+        // series and category: the storefront's Kids / Toddler badge
+        .leftJoinAndSelect('subSubCategory.category', 'series')
+        .leftJoinAndSelect('series.category', 'mainCategory')
         .leftJoinAndSelect('psc.size', 'size')
         .where('product.id IN (:...ids)', { ids });
       if (onlyPublished) query.andWhere('product.publishable = true');
