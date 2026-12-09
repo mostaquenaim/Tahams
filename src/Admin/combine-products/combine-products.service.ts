@@ -658,7 +658,10 @@ export class CombineProductsService {
     await m.query(
       `UPDATE product SET
          "totalViews" = "totalViews" + COALESCE((SELECT SUM("totalViews") FROM product WHERE id = ANY($2::int[])), 0),
-         "salesCount" = "salesCount" + COALESCE((SELECT SUM("salesCount") FROM product WHERE id = ANY($2::int[])), 0)
+         "salesCount" = "salesCount" + COALESCE((SELECT SUM("salesCount") FROM product WHERE id = ANY($2::int[])), 0),
+         -- it now sells their product types too: no badge of its own -> theirs
+         "ageBadge" = COALESCE("ageBadge",
+           (SELECT "ageBadge" FROM product WHERE id = ANY($2::int[]) AND "ageBadge" IS NOT NULL ORDER BY id LIMIT 1))
        WHERE id = $1`,
       [mainId, others],
     );

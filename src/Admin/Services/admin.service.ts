@@ -118,6 +118,7 @@ import {
   VariantForm,
 } from 'src/Variants/product-form';
 import { refreshProductSummaries } from 'src/Variants/product-summary';
+import { parseAgeBadge } from '../age-badge/age-badge';
 
 const unlinkAsync = promisify(fs.unlink);
 
@@ -3401,6 +3402,7 @@ export class AdminService implements OnModuleInit {
       'description',
       'longDescription',
       'publishable',
+      'ageBadge',
     ];
     const fields: Record<string, any> = {};
     for (const k of allowed) {
@@ -3410,6 +3412,7 @@ export class AdminService implements OnModuleInit {
       fields.publishable =
         fields.publishable === true || fields.publishable === 'true';
     }
+    if (fields.ageBadge !== undefined) fields.ageBadge = parseAgeBadge(fields.ageBadge);
     return fields;
   }
 
@@ -5502,6 +5505,7 @@ export class AdminService implements OnModuleInit {
       delete myDto.catsInfo;
       delete myDto.id;
       myDto.ifStock = false;
+      if (myDto.ageBadge !== undefined) myDto.ageBadge = parseAgeBadge(myDto.ageBadge);
 
       const saved = await repo.save(repo.create({ ...myDto } as Partial<ProductEntity>));
       await this.saveLegacyStock(

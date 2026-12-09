@@ -1209,6 +1209,27 @@ describe('the new product form: every colour and size in one form', () => {
     await expectVariantsOk();
   });
 
+  it('the photo badge (Kids / Toddler / none) is saved from the form', async () => {
+    const one = {
+      types: [{ categoryId: men, sizeIds: [size.S] }],
+      colours: [{ colorId: color.Red.id, sizes: [{ sizeId: size.S, stock: 1 }] }],
+      sizePrices: [],
+    };
+    const badgeOf = async (id: number) => (await q(`SELECT "ageBadge" FROM product WHERE id = $1`, [id]))[0].ageBadge;
+    const made = await createForm(one, { ageBadge: 'kids' });
+    expect(await badgeOf(made.id)).toBe('kids');
+    expect((await admin.getProductDetails(await slugOf(made.id)) as any).ageBadge).toBe('kids');
+    await updateForm(made.id, one, { ageBadge: 'toddler' });
+    expect(await badgeOf(made.id)).toBe('toddler');
+    await updateForm(made.id, one); // not sent: unchanged
+    expect(await badgeOf(made.id)).toBe('toddler');
+    await updateForm(made.id, one, { ageBadge: '' });
+    expect(await badgeOf(made.id)).toBeNull();
+    await expect(updateForm(made.id, one, { ageBadge: 'adults' })).rejects.toThrow(/Kids, Toddler or none/);
+    await expect(createForm(one, { ageBadge: 'KIDS' })).rejects.toThrow(/Kids, Toddler or none/);
+    expect(await badgeOf((await createForm(one)).id)).toBeNull(); // default: none
+  });
+
   it('get-product-by-id: colours with sizes, stock and prices; "from" and "to" prices', async () => {
     const d: any = await admin.getProductDetails(await slugOf(p.id));
     expect(d.priceFrom).toBe(1000);
