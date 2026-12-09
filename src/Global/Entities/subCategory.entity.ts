@@ -3,6 +3,7 @@ import { Entity, Column, PrimaryGeneratedColumn, ManyToMany, ManyToOne, OneToMan
 import { ProductEntity } from './product.entity';
 import { CategoryEntity } from './category.entity';
 import { SubSubCategoryEntity } from './subSubCategory.entity';
+import { NavLabelEntity } from './nav-label.entity';
 
 @Entity('sub-category')
 export class SubCategoryEntity {
@@ -27,4 +28,10 @@ export class SubCategoryEntity {
 
     @OneToMany(() => SubSubCategoryEntity, (subSubs) => subSubs.category)
     subSubs: SubSubCategoryEntity
+
+    // Menu labels ("Elite", "Regular"), docs/MENU.md. (isEnablePremium
+    // above is the old Elite/Regular switch: no longer read, kept so the
+    // column and its data stay.)
+    @OneToMany(() => NavLabelEntity, (label) => label.subCategory)
+    navLabels: NavLabelEntity[]
 }

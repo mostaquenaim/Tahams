@@ -1239,6 +1239,9 @@ export class AdminService implements OnModuleInit {
         .leftJoinAndSelect('product.productPictures', 'productPicture')
         .leftJoinAndSelect('product.pscs', 'psc')
         .leftJoinAndSelect('psc.category', 'category')
+        // series and category: the storefront's Kids / Toddler badge
+        .leftJoinAndSelect('category.category', 'series')
+        .leftJoinAndSelect('series.category', 'mainCategory')
         .leftJoinAndSelect('psc.size', 'size')
         .where('category.id = :catId', { catId: category })
         .andWhere('product.id != :excludeId', { excludeId })
@@ -1318,6 +1321,9 @@ export class AdminService implements OnModuleInit {
         .leftJoinAndSelect('product.productPictures', 'productPicture')
         .leftJoinAndSelect('product.pscs', 'psc')
         .leftJoinAndSelect('psc.category', 'subSubCategory')
+        // series and category: the storefront's Kids / Toddler badge
+        .leftJoinAndSelect('subSubCategory.category', 'series')
+        .leftJoinAndSelect('series.category', 'mainCategory')
         .leftJoinAndSelect('psc.size', 'size')
         .where('product.id IN (:...ids)', { ids })
         .orderBy('product.createdAt', 'DESC')
@@ -2033,8 +2039,13 @@ export class AdminService implements OnModuleInit {
   }
 
   // view product category
+  // Every series with its menu group (the storefront's /categories/<slug>
+  // pages resolve links from these, hidden series included).
   async viewProductCategories() {
-    const options: FindManyOptions<CategoryEntity> = {};
+    const options: FindManyOptions<CategoryEntity> = {
+      relations: ['navGroup'],
+      order: { serial: 'ASC', id: 'ASC' },
+    };
     const categories = await this.categoryRepo.find(options);
     return categories;
   }
@@ -2179,6 +2190,9 @@ export class AdminService implements OnModuleInit {
         .leftJoinAndSelect('product.productPictures', 'productPicture')
         .leftJoinAndSelect('product.pscs', 'psc')
         .leftJoinAndSelect('psc.category', 'subSubCategory')
+        // series and category: the storefront's Kids / Toddler badge
+        .leftJoinAndSelect('subSubCategory.category', 'series')
+        .leftJoinAndSelect('series.category', 'mainCategory')
         .leftJoinAndSelect('psc.size', 'size')
         .where('product.id IN (:...ids)', { ids });
       if (onlyPublished) query.andWhere('product.publishable = true');
@@ -2736,6 +2750,8 @@ export class AdminService implements OnModuleInit {
         'pscs',
         'pscs.category',
         'pscs.category.category.category',
+        // the product page's type picker says "Adults, Men" (utils/variants.js typeLabel)
+        'pscs.category.category.category.navGroup',
         'pscs.size',
       ],
       // listings in the order they were entered: unordered, Postgres returns
@@ -2745,23 +2761,7 @@ export class AdminService implements OnModuleInit {
     });
   }
 
-  // update category by id
-  async updateCategory(id: number, category) {
-    const user = await this.categoryRepo.findOneBy({ id });
-    if (!user) {
-      throw new NotFoundException(`User with ID ${id} not found.`);
-    }
-    await this.categoryRepo.update(id, { ...category });
-  }
-
-  // update sub category by id
-  async updateSubCategory(id: number, category) {
-    const user = await this.subCategoryRepo.findOneBy({ id });
-    if (!user) {
-      throw new NotFoundException(`User with ID ${id} not found.`);
-    }
-    await this.subCategoryRepo.update(id, { ...category });
-  }
+  // (Series and category renames: src/Admin/menu/menu.service.ts.)
 
   // update product type name
   async updateProductTypeName(id: number, myDto: { name: string }) {
@@ -2777,32 +2777,6 @@ export class AdminService implements OnModuleInit {
       { id: Number(id) },
       { name: myDto.name },
     );
-  }
-
-  // Turn the ELITE / REGULAR menu headings on or off for a sub-category.
-  async updateSubCategoryEliteSplit(id: number, isEnablePremium: unknown) {
-    if (typeof isEnablePremium !== 'boolean') {
-      throw new BadRequestException('isEnablePremium must be true or false.');
-    }
-    const sub = await this.subCategoryRepo.findOneBy({ id });
-    if (!sub) {
-      throw new NotFoundException(`Category with ID ${id} not found.`);
-    }
-    await this.subCategoryRepo.update(id, { isEnablePremium });
-    return { id, isEnablePremium };
-  }
-
-  // Put a product type under ELITE (true) or REGULAR (false) in the menu.
-  async updateProductTypeElite(id: number, isPremium: unknown) {
-    if (typeof isPremium !== 'boolean') {
-      throw new BadRequestException('isPremium must be true or false.');
-    }
-    const type = await this.subSubCategoryRepo.findOneBy({ id });
-    if (!type) {
-      throw new NotFoundException(`Product type with ID ${id} not found.`);
-    }
-    await this.subSubCategoryRepo.update(id, { isPremium });
-    return { id, isPremium };
   }
 
   // update customized request
@@ -4167,18 +4141,7 @@ export class AdminService implements OnModuleInit {
     }
   }
 
-  // create new category
-  async createNewCategory(myDto) {
-    // Step 1: Create and save to get the generated ID
-    const savedCategory = await this.categoryRepo.save({
-      ...myDto,
-      serial: 0, // temp value
-    });
-
-    // Step 2: Now set serial = id and save again
-    savedCategory.serial = savedCategory.id;
-    return this.categoryRepo.save(savedCategory);
-  }
+  // (New series: src/Admin/menu/menu.service.ts createSeries.)
 
   // create new payment method. Only the name is taken from the request; the
   // checkout details (instructions, number, online or not) are set on the
@@ -4252,11 +4215,20 @@ export class AdminService implements OnModuleInit {
   }
 
 
-  // create new sub-category
+  // create new sub-category (a category, inside a series). The series is
+  // chosen by id: two series can share a name ("Adults" for men and for
+  // women), so a name could pick the wrong one. (categoryName: older pages.)
   async createNewSubCategory(myDto) {
-    const category = await this.getCategoryByName(myDto.categoryName);
-    myDto.category = category;
-    const newCategory = this.subCategoryRepo.create({ ...myDto });
+    const name = typeof myDto?.name === 'string' ? myDto.name.trim().replace(/\s+/g, ' ') : '';
+    if (!name || name.length > 60) {
+      throw new BadRequestException('Category name must be 1-60 characters.');
+    }
+    const series =
+      myDto?.categoryId != null
+        ? await this.categoryRepo.findOneBy({ id: Number(myDto.categoryId) || 0 })
+        : await this.getCategoryByName(myDto?.categoryName);
+    if (!series) throw new NotFoundException('That series no longer exists.');
+    const newCategory = this.subCategoryRepo.create({ name, category: series });
     return this.subCategoryRepo.save(newCategory);
   }
 

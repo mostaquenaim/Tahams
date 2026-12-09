@@ -76,6 +76,12 @@ import { VariantStockService } from "src/Variants/variant-stock.service";
 import { ProductCombineDismissalEntity } from "src/Global/Entities/product-combine-dismissal.entity";
 import { CombineProductsController } from "../combine-products/combine-products.controller";
 import { CombineProductsService } from "../combine-products/combine-products.service";
+import { NavGroupEntity } from "src/Global/Entities/nav-group.entity";
+import { NavLabelEntity } from "src/Global/Entities/nav-label.entity";
+import { NavMenuMigrationEntity } from "src/Global/Entities/nav-menu-migration.entity";
+import { MenuController } from "../menu/menu.controller";
+import { MenuService } from "../menu/menu.service";
+import { MenuMigration } from "../menu/menu-migration";
 // dotenv.config();
 
 @Module({
@@ -112,6 +118,10 @@ import { CombineProductsService } from "../combine-products/combine-products.ser
             FabricEntity,
             GenderEntity,
             MessageEntity,
+            // Site menu (docs/MENU.md)
+            NavGroupEntity,
+            NavLabelEntity,
+            NavMenuMigrationEntity,
             NewArrivalEntity,
             HomeSectionEntity,
             OtpEntity,
@@ -149,6 +159,7 @@ import { CombineProductsService } from "../combine-products/combine-products.ser
         PaymentMethodsController,
         CombineProductsController,
         AttributesController,
+        MenuController,
     ],
     providers: [
         AdminService,
@@ -172,6 +183,8 @@ import { CombineProductsService } from "../combine-products/combine-products.ser
         SiteSettingsService,
         PaymentMethodsService,
         CombineProductsService,
+        MenuService,
+        MenuMigration,
     ],
 })
 

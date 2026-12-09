@@ -1,5 +1,6 @@
 /* eslint-disable prettier/prettier */
-import { Entity, Column, PrimaryGeneratedColumn, ManyToMany, ManyToOne, OneToMany } from 'typeorm';
+import { Entity, Column, PrimaryGeneratedColumn, ManyToMany, ManyToOne, OneToMany, JoinColumn } from 'typeorm';
+import { NavLabelEntity } from './nav-label.entity';
 import { ProductEntity } from './product.entity';
 import { CategoryEntity } from './category.entity';
 import { SubCategoryEntity } from './subCategory.entity';
@@ -40,6 +41,17 @@ export class SubSubCategoryEntity {
 
     @ManyToOne(() => SubCategoryEntity, (category) => category.subSubs)
     category: SubCategoryEntity
+
+    // Menu label it is listed under (docs/MENU.md). Only counts while the
+    // label belongs to this type's own category; otherwise (or when null)
+    // the type is under that category's default label. (isPremium /
+    // isRegular above are the old Elite/Regular flags: no longer read.)
+    @Column({ nullable: true })
+    navLabelId: number | null
+
+    @ManyToOne(() => NavLabelEntity, (label) => label.types, { nullable: true, onDelete: 'SET NULL' })
+    @JoinColumn({ name: 'navLabelId' })
+    navLabel: NavLabelEntity | null
 
     @OneToMany(() => ProductSizeCategoryEntity, (psc) => psc.category)
     pscs: ProductSizeCategoryEntity[]
