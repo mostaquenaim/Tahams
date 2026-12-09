@@ -59,6 +59,7 @@ import {
 } from 'src/Rbac/access.decorators';
 import { RbacService } from 'src/Rbac/rbac.service';
 import { AttributesService } from '../attributes/attributes.service';
+import { MenuService } from '../menu/menu.service';
 import {
   OWNER_ONLY_PERMISSIONS,
   P,
@@ -75,6 +76,7 @@ export class AdminController {
     private readonly adminService: AdminService,
     private readonly rbac: RbacService,
     private readonly attributes: AttributesService,
+    private readonly menu: MenuService,
   ) { }
 
   // Who am I, as far as the admin panel is concerned? Any logged-in user may
@@ -819,23 +821,23 @@ export class AdminController {
     return this.adminService.getUserByEmail(req.verifiedEmail);
   }
 
-  //update category by id
+  // Rename a series / change its picture (admin Series page). Only these
+  // two fields: menu group and shown/hidden are set through
+  // PUT /admin/menu/series/:id (src/Admin/menu).
   @RequirePermissions(P.CATALOG_MANAGE)
   @Put('updateCategory/:id')
-  @UsePipes(ValidationPipe)
   async updateCategory(@Param('id', ParseIntPipe) id: number, @Body() myDto) {
-    await this.adminService.updateCategory(id, myDto);
+    await this.menu.updateSeries(id, { name: myDto?.name, filename: myDto?.filename });
   }
 
-  //update category by id
+  // Rename a category (admin Categories page). Only the name.
   @RequirePermissions(P.CATALOG_MANAGE)
   @Put('updateSubCategory/:id')
-  @UsePipes(ValidationPipe)
   async updateSubCategory(
     @Param('id', ParseIntPipe) id: number,
     @Body() myDto,
   ) {
-    await this.adminService.updateSubCategory(id, myDto);
+    await this.menu.renameCategory(id, { name: myDto?.name });
   }
 
   //update product type name
@@ -849,26 +851,8 @@ export class AdminController {
     await this.adminService.updateProductTypeName(id, myDto);
   }
 
-  // Menu grouping. A sub-category (e.g. "Winter") with the split on shows its
-  // product types under ELITE and REGULAR headings in the site menu; each
-  // product type is ELITE when isPremium is true, REGULAR otherwise.
-  @RequirePermissions(P.CATALOG_MANAGE)
-  @Put('update-sub-category-elite-split/:id')
-  updateSubCategoryEliteSplit(
-    @Param('id', ParseIntPipe) id: number,
-    @Body('isEnablePremium') isEnablePremium: unknown,
-  ) {
-    return this.adminService.updateSubCategoryEliteSplit(id, isEnablePremium);
-  }
-
-  @RequirePermissions(P.CATALOG_MANAGE)
-  @Put('update-product-type-elite/:id')
-  updateProductTypeElite(
-    @Param('id', ParseIntPipe) id: number,
-    @Body('isPremium') isPremium: unknown,
-  ) {
-    return this.adminService.updateProductTypeElite(id, isPremium);
-  }
+  // (The ELITE / REGULAR menu switches are now menu labels:
+  // src/Admin/menu, docs/MENU.md.)
 
   // update customization request
   @RequirePermissions(P.CUSTOMIZATIONS_MANAGE)
@@ -909,12 +893,11 @@ export class AdminController {
     );
   }
 
-  // add new category
+  // add a new series (name, optional picture link); it goes last in the menu
   @RequirePermissions(P.CATALOG_MANAGE)
   @Post('add-category')
-  @UsePipes(ValidationPipe)
   createNewCategory(@Body() myDto) {
-    return this.adminService.createNewCategory(myDto);
+    return this.menu.createSeries({ name: myDto?.name, filename: myDto?.filename });
   }
 
   // add new payment method
