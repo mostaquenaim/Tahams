@@ -83,6 +83,9 @@ import { MenuController } from "../menu/menu.controller";
 import { MenuService } from "../menu/menu.service";
 import { MenuMigration } from "../menu/menu-migration";
 import { AgeBadgeMigration } from "../age-badge/age-badge";
+import { HeroSlideEntity } from "src/Global/Entities/hero-slide.entity";
+import { HeroSlidesController } from "../hero-slides/hero-slides.controller";
+import { HeroSlidesService } from "../hero-slides/hero-slides.service";
 // dotenv.config();
 
 @Module({
@@ -125,6 +128,8 @@ import { AgeBadgeMigration } from "../age-badge/age-badge";
             NavMenuMigrationEntity,
             NewArrivalEntity,
             HomeSectionEntity,
+            // Home page photo slider
+            HeroSlideEntity,
             OtpEntity,
             PaymentInfo,
             PaymentMethodEntity,
@@ -161,6 +166,7 @@ import { AgeBadgeMigration } from "../age-badge/age-badge";
         CombineProductsController,
         AttributesController,
         MenuController,
+        HeroSlidesController,
     ],
     providers: [
         AdminService,
@@ -187,6 +193,7 @@ import { AgeBadgeMigration } from "../age-badge/age-badge";
         MenuService,
         MenuMigration,
         AgeBadgeMigration,
+        HeroSlidesService,
     ],
 })
 
