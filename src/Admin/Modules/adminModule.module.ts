@@ -86,6 +86,8 @@ import { AgeBadgeMigration } from "../age-badge/age-badge";
 import { HeroSlideEntity } from "src/Global/Entities/hero-slide.entity";
 import { HeroSlidesController } from "../hero-slides/hero-slides.controller";
 import { HeroSlidesService } from "../hero-slides/hero-slides.service";
+import { ReportsController } from "../reports/reports.controller";
+import { ReportsService } from "../reports/reports.service";
 // dotenv.config();
 
 @Module({
@@ -167,6 +169,7 @@ import { HeroSlidesService } from "../hero-slides/hero-slides.service";
         AttributesController,
         MenuController,
         HeroSlidesController,
+        ReportsController,
     ],
     providers: [
         AdminService,
@@ -194,6 +197,7 @@ import { HeroSlidesService } from "../hero-slides/hero-slides.service";
         MenuMigration,
         AgeBadgeMigration,
         HeroSlidesService,
+        ReportsService,
     ],
 })
 
