@@ -3,7 +3,7 @@
   "rootDir": "..",
   "roots": ["<rootDir>/test"],
   "testEnvironment": "node",
-  "testRegex": "bulk-discount\\.e2e-spec\\.ts$",
+  "testRegex": "discounts\\.e2e-spec\\.ts$",
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   },

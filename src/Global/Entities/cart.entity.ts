@@ -68,6 +68,15 @@ export class CartsEntity {
     @Column({ type: 'double precision', nullable: true })
     unitPrice: number | null
 
+    // The discount that won at checkout (docs/DISCOUNTS.md): its percent and
+    // where it came from ('product' or 'type'). NULL on lines ordered before
+    // this was recorded, or with no discount.
+    @Column({ type: 'int', nullable: true })
+    discountPercent: number | null
+
+    @Column({ type: 'varchar', length: 16, nullable: true })
+    discountSource: string | null
+
     // The variant (colour + size) this line sells from: its stock is taken at
     // checkout and put back on cancel/return. NULL for lines whose variant
     // went with a deleted product, or that phase 2 could not match when it
