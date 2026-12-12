@@ -5,13 +5,14 @@ import {
   ArrayNotEmpty,
   IsArray,
   IsInt,
+  IsOptional,
+  IsString,
   Max,
   Min,
 } from 'class-validator';
 
-// Bulk discount on every product in a set of product types
-// (sub_sub_category). product.discountPercentage is an integer column, so
-// only whole percentages are valid.
+// Product type discounts (sub_sub_category, docs/DISCOUNTS.md). Discounts
+// are integer columns, so only whole percentages are valid.
 
 export const MIN_DISCOUNT_PERCENTAGE = 0;
 export const MAX_DISCOUNT_PERCENTAGE = 100;
@@ -47,7 +48,9 @@ export class DiscountScopeDto {
   categoryIds: number[];
 }
 
-// PUT /admin/update-discount
+// PUT /admin/update-discount: the discount of these product types (not of
+// their products, docs/DISCOUNTS.md). startsAt / endsAt: optional, ISO with
+// an offset ("2026-12-12T10:00:00+06:00"); checked by parseDiscountInput.
 export class UpdateDiscountDto extends DiscountScopeDto {
   @IsInt({ message: 'Discount must be a whole number' })
   @Min(MIN_DISCOUNT_PERCENTAGE, {
@@ -57,6 +60,25 @@ export class UpdateDiscountDto extends DiscountScopeDto {
     message: `Discount must be between ${MIN_DISCOUNT_PERCENTAGE} and ${MAX_DISCOUNT_PERCENTAGE}`,
   })
   discountPercentage: number;
+
+  @IsOptional()
+  @IsString({ message: 'The start must be a date and time' })
+  startsAt?: string | null;
+
+  @IsOptional()
+  @IsString({ message: 'The end must be a date and time' })
+  endsAt?: string | null;
+}
+
+// POST /admin/discounts/clear-product-discounts: clear the own discount of
+// these products (from the preview list) in these types.
+export class ClearProductDiscountsDto extends DiscountScopeDto {
+  @IsArray({ message: 'productIds must be a list of product ids' })
+  @ArrayNotEmpty({ message: 'Choose at least one product' })
+  @ArrayMaxSize(5000, { message: 'Too many products at once' })
+  @IsInt({ each: true, message: 'Product ids must be whole numbers' })
+  @Min(1, { each: true, message: 'Product ids must be positive' })
+  productIds: number[];
 }
 
 // GET /admin/update-discount/preview?categoryIds=1,2,3

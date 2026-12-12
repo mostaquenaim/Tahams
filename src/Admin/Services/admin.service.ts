@@ -97,6 +97,11 @@ import {
   snapshotForOldLine,
   chargedUnitPriceOf,
 } from '../order-totals';
+import {
+  bestDiscount,
+  DiscountInputError,
+  parseDiscountInput,
+} from 'src/Pricing/discounts';
 import { BUILT_IN_ROLES } from 'src/Rbac/permissions';
 import { RbacService } from 'src/Rbac/rbac.service';
 import {
@@ -3134,7 +3139,10 @@ export class AdminService implements OnModuleInit {
       throw new BadRequestException((e as Error).message);
     }
 
-    const fields = this.productFields(updateProductDto);
+    const fields = {
+      ...this.productFields(updateProductDto),
+      ...this.discountFields(updateProductDto, exists),
+    };
     const ticked =
       updateProductDto.ifStock === true || updateProductDto.ifStock === 'true';
 
@@ -3395,7 +3403,7 @@ export class AdminService implements OnModuleInit {
       'note',
       'purchaseDate',
       'vatPercentage',
-      'discountPercentage',
+      // discountPercentage and its window: discountFields (checked)
       'buyingPrice',
       'sellingPrice',
       'tags',
@@ -3414,6 +3422,48 @@ export class AdminService implements OnModuleInit {
     }
     if (fields.ageBadge !== undefined) fields.ageBadge = parseAgeBadge(fields.ageBadge);
     return fields;
+  }
+
+  /**
+   * The product's OWN discount and its window from a product form
+   * (docs/DISCOUNTS.md), checked by parseDiscountInput. A form that sends
+   * no dates (the old forms) keeps the stored window; one that sends none
+   * of the three changes nothing ({}). `existing`: the stored product, null
+   * when creating. 400 on bad input.
+   */
+  private discountFields(
+    dto: any,
+    existing: { discountPercentage?: number; discountStartsAt?: Date | null; discountEndsAt?: Date | null } | null,
+  ): Record<string, any> {
+    const sent = (k: string) => dto?.[k] !== undefined;
+    if (!sent('discountPercentage') && !sent('discountStartsAt') && !sent('discountEndsAt')) {
+      return {};
+    }
+    // multipart forms send text: '' and 'null' mean "no date"
+    const dateIn = (k: string, stored: Date | null | undefined) => {
+      if (!sent(k)) return stored ? new Date(stored).toISOString() : null;
+      const v = dto[k];
+      return v === null || v === '' || v === 'null' ? null : v;
+    };
+    try {
+      const d = parseDiscountInput(
+        {
+          percent: sent('discountPercentage') ? dto.discountPercentage : existing?.discountPercentage ?? 0,
+          startsAt: dateIn('discountStartsAt', existing?.discountStartsAt),
+          endsAt: dateIn('discountEndsAt', existing?.discountEndsAt),
+        },
+        Date.now(),
+        { startsAt: existing?.discountStartsAt ?? null, endsAt: existing?.discountEndsAt ?? null },
+      );
+      return {
+        discountPercentage: d.percent,
+        discountStartsAt: d.startsAt,
+        discountEndsAt: d.endsAt,
+      };
+    } catch (e) {
+      if (e instanceof DiscountInputError) throw new BadRequestException(e.message);
+      throw e;
+    }
   }
 
   /**
@@ -3448,7 +3498,7 @@ export class AdminService implements OnModuleInit {
   async createProductWithVariants(dto: any, filename: string) {
     this.variantStock.assertReady();
     const form = await this.readVariantForm(dto?.variants);
-    const fields = this.productFields(dto);
+    const fields = { ...this.productFields(dto), ...this.discountFields(dto, null) };
     for (const [k, label] of [
       ['name', 'Name'],
       ['serialNo', 'Serial number'],
@@ -3497,7 +3547,7 @@ export class AdminService implements OnModuleInit {
     if (!exists) throw new NotFoundException(`Product with ID ${id} not found.`);
     await this.assertNotCombined(productId);
     const form = await this.readVariantForm(dto?.variants);
-    const fields = this.productFields(dto);
+    const fields = { ...this.productFields(dto), ...this.discountFields(dto, exists) };
     const ticked = dto?.ifStock === true || dto?.ifStock === 'true';
     const thumbImage = file ? await this.compressImage(file.filename, 'thumb') : undefined;
 
@@ -4568,6 +4618,18 @@ export class AdminService implements OnModuleInit {
       throw new HttpException('Invalid delivery fee.', HttpStatus.BAD_REQUEST);
     }
 
+    // The items total the shopper was shown (whole taka). When sent, the order
+    // is refused unless the prices charged now come to exactly that: a
+    // discount that started or ended while they were checking out must not
+    // silently change what they pay. Optional while older pages are open.
+    let expectedItemsTotal: number | undefined;
+    if (myDto?.expectedItemsTotal !== undefined && myDto?.expectedItemsTotal !== null) {
+      expectedItemsTotal = Number(myDto.expectedItemsTotal);
+      if (!Number.isInteger(expectedItemsTotal) || expectedItemsTotal < 0) {
+        throw new HttpException('Invalid order total.', HttpStatus.BAD_REQUEST);
+      }
+    }
+
     // Keep the customer's own note visible to the admin alongside the status.
     const customerNote =
       typeof myDto.notes === 'string' ? myDto.notes.trim() : '';
@@ -4604,7 +4666,7 @@ export class AdminService implements OnModuleInit {
           .getRepository(this.buyingHistoryRepo.target)
           .create(orderData);
         const saved: any = await manager.save(newBuy);
-        await this.createNewCartObject(saved, cartIds, manager);
+        await this.createNewCartObject(saved, cartIds, manager, { expectedItemsTotal });
         return saved;
       },
     );
@@ -5037,7 +5099,12 @@ export class AdminService implements OnModuleInit {
   //    so two orders sharing them can't deadlock.
   // 4. The line is priced from its variant: the size's price if it has one,
   //    else the product's selling price; discount and VAT from the product.
-  async createNewCartObject(buy, cartsData, manager) {
+  async createNewCartObject(
+    buy,
+    cartsData,
+    manager,
+    { expectedItemsTotal, now = Date.now() }: { expectedItemsTotal?: number; now?: number } = {},
+  ) {
     const cartRepo = manager.getRepository(this.cartRepo.target);
     const productRepo = manager.getRepository(this.productRepo.target);
 
@@ -5162,6 +5229,7 @@ export class AdminService implements OnModuleInit {
 
     // ---- attach every line to the order ---------------------------------
     let attached = 0;
+    let itemsTotal = 0;
     for (const { cart, stockRowId, priceOverride } of lines) {
       cart.isBought = true;
       // What this line took, so a cancel/return can put exactly that back.
@@ -5169,20 +5237,37 @@ export class AdminService implements OnModuleInit {
       cart.restockedQuantity = 0;
       // Linked to the variant it took stock from (older lines had none).
       cart.variant = { id: stockRowId } as any;
-      // Whole taka per unit (order-totals.ts chargedUnitPriceOf), so the
+      // The ONE discount that applies: the highest live one of the product's
+      // own and its types' (src/Pricing/discounts.ts), at one moment for
+      // the whole order. Whole taka per unit (chargedUnitPriceOf), so the
       // line is exactly unit x quantity, as the storefront shows it.
+      const best = bestDiscount(cart.product, now);
       const unit = chargedUnitPriceOf({
         ...cart.product,
         sellingPrice: basePriceOf(cart.product.sellingPrice, priceOverride),
+        discountPercentage: best.percent,
       });
       cart.totalPrice = unit * Number(cart.Quantity);
       // The line as ordered, kept when items are later cancelled/returned.
       cart.unitPrice = unit;
       cart.orderedQuantity = Number(cart.Quantity);
       cart.orderedTotalPrice = cart.totalPrice;
+      // which discount it got (for the order page and reports)
+      cart.discountPercent = best.percent;
+      cart.discountSource = best.source;
       cart.history = buy;
       await cartRepo.save(cart);
+      itemsTotal += cart.totalPrice;
       attached += 1;
+    }
+
+    // Refused (and everything above rolled back) when the shopper saw a
+    // different total: a discount started or ended meanwhile.
+    if (expectedItemsTotal !== undefined && itemsTotal !== expectedItemsTotal) {
+      throw new HttpException(
+        `Prices changed while you were checking out: the items now come to ৳${itemsTotal}, not ৳${expectedItemsTotal}. Please review your order and place it again.`,
+        HttpStatus.CONFLICT,
+      );
     }
 
     // An order with no items attached is useless - roll it back.
@@ -5488,6 +5573,16 @@ export class AdminService implements OnModuleInit {
       ? await this.getColorByName(myDto.color)
       : null;
     myDto.color = selectedColor;
+    // The discount only through its check; never the copies the server
+    // keeps itself (this old form saves the whole body).
+    const discount = this.discountFields(myDto, null);
+    for (const k of [
+      'discountPercentage', 'discountStartsAt', 'discountEndsAt', 'typeDiscounts',
+      'mergedIntoId', 'mergedAt', 'priceFrom', 'priceTo', 'colourCount', 'colourIds',
+    ]) {
+      delete myDto[k];
+    }
+    Object.assign(myDto, discount);
 
     // add thumb image
     myDto.thumbImage = await this.compressImage(myDto.filename, 'thumb');

@@ -40,8 +40,25 @@ export class ProductEntity {
   @Column({ default: 0 })
   vatPercentage: number;
 
+  // The product's OWN discount (docs/DISCOUNTS.md), live between
+  // discountStartsAt and discountEndsAt (NULL = open). The shopper gets the
+  // highest live one of this and its product types' (typeDiscounts), never
+  // both: src/Pricing/discounts.ts bestDiscount.
   @Column({ default: 0 })
   discountPercentage: number;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  discountStartsAt: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  discountEndsAt: Date | null;
+
+  // Copy of the discounts of the product types it is listed in:
+  // [{ typeId, percent, startsAt, endsAt }] (ISO, UTC), only those above 0.
+  // Kept up to date by refreshProductSummaries, so every page and checkout
+  // read it from the product row.
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  typeDiscounts: { typeId: number; percent: number; startsAt: string | null; endsAt: string | null }[];
 
   @Column({ default: 0 })
   buyingPrice: number;

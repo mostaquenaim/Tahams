@@ -33,6 +33,19 @@ export class SubSubCategoryEntity {
     @Column({ default: false })
     isDisabled: boolean
 
+    // Discount on every product listed in this type (docs/DISCOUNTS.md).
+    // A product gets the highest live one of its own and its types'. 0 = none.
+    // The window is optional (NULL = open). Copied onto each product's
+    // `typeDiscounts` by refreshProductSummaries.
+    @Column({ type: 'int', default: 0 })
+    discountPercentage: number
+
+    @Column({ type: 'timestamptz', nullable: true })
+    discountStartsAt: Date | null
+
+    @Column({ type: 'timestamptz', nullable: true })
+    discountEndsAt: Date | null
+
     // relations
     // relations
     // relations

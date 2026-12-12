@@ -10,10 +10,20 @@ import { updateReturning } from './sql';
  *   priceFrom    lowest / highest base price over its sizes (before
  *   priceTo      discount and VAT), only when some size has its own price;
  *                NULL = every size costs sellingPrice
+ *   typeDiscounts the discounts (above 0) of the product types it is listed
+ *                in, [{ typeId, percent, startsAt, endsAt }] with UTC ISO
+ *                times (docs/DISCOUNTS.md); every page and checkout read the
+ *                type discounts from here
  *
  * Only live colours and sizes count (retired ones are kept for old orders).
  * checkVariants (variant-check.ts) uses the same rules.
  */
+
+// A timestamptz as UTC ISO text ("2026-12-12T04:00:00.000Z"), NULL stays
+// NULL: the same text whatever the session time zone, so the copy only
+// changes when the time does.
+const utcIso = (col: string) =>
+  `CASE WHEN ${col} IS NULL THEN NULL ELSE to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END`;
 
 // The wanted values for product p (used in the UPDATE and by the check).
 export const SUMMARY_SELECT = `
@@ -34,13 +44,24 @@ export const SUMMARY_SELECT = `
                        AND v."categoryId" IS NULL AND v."priceOverride" IS NOT NULL)
        THEN (SELECT MAX(COALESCE(v."priceOverride", p."sellingPrice")) FROM product_variant v
               WHERE v."productId" = p.id AND NOT v.retired AND v."categoryId" IS NULL) END
-    ::int AS "priceTo"`;
+    ::int AS "priceTo",
+  COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                     'typeId', t.id,
+                     'percent', t."discountPercentage",
+                     'startsAt', ${utcIso('t."discountStartsAt"')},
+                     'endsAt', ${utcIso('t."discountEndsAt"')}) ORDER BY t.id)
+              FROM "sub-sub-category" t
+             WHERE t."discountPercentage" > 0
+               AND EXISTS (SELECT 1 FROM product_size_category psc
+                            WHERE psc."productId" = p.id AND psc."categoryId" = t.id)),
+           '[]'::jsonb) AS "typeDiscounts"`;
 
 const DIFFERS = `
   p."colourCount" IS DISTINCT FROM w."colourCount"
   OR p."colourIds" IS DISTINCT FROM w."colourIds"
   OR p."priceFrom" IS DISTINCT FROM w."priceFrom"
-  OR p."priceTo" IS DISTINCT FROM w."priceTo"`;
+  OR p."priceTo" IS DISTINCT FROM w."priceTo"
+  OR p."typeDiscounts" IS DISTINCT FROM w."typeDiscounts"`;
 
 /**
  * Bring the summary of these products (null = every product) up to date.
@@ -69,7 +90,8 @@ export async function refreshProductSummaries(
        "colourCount" = w."colourCount",
        "colourIds" = w."colourIds",
        "priceFrom" = w."priceFrom",
-       "priceTo" = w."priceTo"
+       "priceTo" = w."priceTo",
+       "typeDiscounts" = w."typeDiscounts"
        FROM w
       WHERE p.id = w.id AND (${DIFFERS})
      RETURNING p.id`,
