@@ -88,6 +88,8 @@ import { HeroSlidesController } from "../hero-slides/hero-slides.controller";
 import { HeroSlidesService } from "../hero-slides/hero-slides.service";
 import { ReportsController } from "../reports/reports.controller";
 import { ReportsService } from "../reports/reports.service";
+import { SitemapController } from "../sitemap/sitemap.controller";
+import { SitemapService } from "../sitemap/sitemap.service";
 // dotenv.config();
 
 @Module({
@@ -170,6 +172,7 @@ import { ReportsService } from "../reports/reports.service";
         MenuController,
         HeroSlidesController,
         ReportsController,
+        SitemapController,
     ],
     providers: [
         AdminService,
@@ -197,6 +200,7 @@ import { ReportsService } from "../reports/reports.service";
         MenuMigration,
         AgeBadgeMigration,
         HeroSlidesService,
+        SitemapService,
         ReportsService,
     ],
 })
