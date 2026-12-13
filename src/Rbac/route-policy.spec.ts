@@ -128,6 +128,7 @@ describe('route access policies', () => {
     'GET /admin/site-settings',
     'GET /admin/checkout/payment-methods',
     'GET /admin/checkout/delivery-fees',
+    'GET /admin/sitemap/products',
   ])('storefront / guest route %s stays public', (key) => {
     expect(byKey(key).policy).toBe('public');
   });
