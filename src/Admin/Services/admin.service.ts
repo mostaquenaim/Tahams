@@ -123,6 +123,7 @@ import {
   VariantForm,
 } from 'src/Variants/product-form';
 import { refreshProductSummaries } from 'src/Variants/product-summary';
+import { parseDisplayPriority } from '../display-priority';
 import { parseAgeBadge } from '../age-badge/age-badge';
 
 const unlinkAsync = promisify(fs.unlink);
@@ -3414,6 +3415,7 @@ export class AdminService implements OnModuleInit {
       'longDescription',
       'publishable',
       'ageBadge',
+      'displayPriority',
     ];
     const fields: Record<string, any> = {};
     for (const k of allowed) {
@@ -3424,6 +3426,9 @@ export class AdminService implements OnModuleInit {
         fields.publishable === true || fields.publishable === 'true';
     }
     if (fields.ageBadge !== undefined) fields.ageBadge = parseAgeBadge(fields.ageBadge);
+    if (fields.displayPriority !== undefined) {
+      fields.displayPriority = parseDisplayPriority(fields.displayPriority);
+    }
     return fields;
   }
 
@@ -5616,6 +5621,9 @@ export class AdminService implements OnModuleInit {
       delete myDto.id;
       myDto.ifStock = false;
       if (myDto.ageBadge !== undefined) myDto.ageBadge = parseAgeBadge(myDto.ageBadge);
+      if (myDto.displayPriority !== undefined) {
+        myDto.displayPriority = parseDisplayPriority(myDto.displayPriority);
+      }
 
       const saved = await repo.save(repo.create({ ...myDto } as Partial<ProductEntity>));
       await this.saveLegacyStock(

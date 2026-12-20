@@ -1230,6 +1230,31 @@ describe('the new product form: every colour and size in one form', () => {
     expect(await badgeOf((await createForm(one)).id)).toBeNull(); // default: none
   });
 
+  it('the display priority is saved from the form', async () => {
+    const one = {
+      types: [{ categoryId: men, sizeIds: [size.S] }],
+      colours: [{ colorId: color.Red.id, sizes: [{ sizeId: size.S, stock: 1 }] }],
+      sizePrices: [],
+    };
+    const priorityOf = async (id: number) =>
+      (await q(`SELECT "displayPriority" AS n FROM product WHERE id = $1`, [id]))[0].n;
+    const made = await createForm(one, { displayPriority: '100' });
+    expect(await priorityOf(made.id)).toBe(100);
+    // the lists the storefront sorts carry it
+    const listed: any[] = await admin.getPublishableProductsBySubSubCatId(men);
+    expect(listed.find((x) => x.id === made.id)?.displayPriority).toBe(100);
+    await updateForm(made.id, one, { displayPriority: '2' });
+    expect(await priorityOf(made.id)).toBe(2);
+    await updateForm(made.id, one); // not sent: unchanged
+    expect(await priorityOf(made.id)).toBe(2);
+    await updateForm(made.id, one, { displayPriority: '' });
+    expect(await priorityOf(made.id)).toBe(0);
+    for (const bad of ['-1', '1.5', 'abc', '1000000']) {
+      await expect(updateForm(made.id, one, { displayPriority: bad })).rejects.toThrow(/Display priority/);
+    }
+    expect(await priorityOf((await createForm(one)).id)).toBe(0); // default
+  });
+
   it('get-product-by-id: colours with sizes, stock and prices; "from" and "to" prices', async () => {
     const d: any = await admin.getProductDetails(await slugOf(p.id));
     expect(d.priceFrom).toBe(1000);
