@@ -123,6 +123,7 @@ import {
   VariantForm,
 } from 'src/Variants/product-form';
 import { refreshProductSummaries } from 'src/Variants/product-summary';
+import { parseDisplayPriority } from '../display-priority';
 import { parseAgeBadge } from '../age-badge/age-badge';
 
 const unlinkAsync = promisify(fs.unlink);
@@ -1785,6 +1786,9 @@ export class AdminService implements OnModuleInit {
       .leftJoinAndSelect('history.paymentMethod', 'paymentMethod')
       .leftJoinAndSelect('cart.customer', 'customer')
       .leftJoinAndSelect('cart.product', 'product')
+      // The colour + size sold: its own price lets the page work out the
+      // price before discount of lines ordered before regularUnitPrice.
+      .leftJoinAndSelect('cart.variant', 'variant')
 
       // 🔥 Restore full category chain
       .leftJoinAndSelect('cart.category', 'category')
@@ -3411,6 +3415,7 @@ export class AdminService implements OnModuleInit {
       'longDescription',
       'publishable',
       'ageBadge',
+      'displayPriority',
     ];
     const fields: Record<string, any> = {};
     for (const k of allowed) {
@@ -3421,6 +3426,9 @@ export class AdminService implements OnModuleInit {
         fields.publishable === true || fields.publishable === 'true';
     }
     if (fields.ageBadge !== undefined) fields.ageBadge = parseAgeBadge(fields.ageBadge);
+    if (fields.displayPriority !== undefined) {
+      fields.displayPriority = parseDisplayPriority(fields.displayPriority);
+    }
     return fields;
   }
 
@@ -4484,6 +4492,11 @@ export class AdminService implements OnModuleInit {
       // returned). Null on lines ordered before these were saved.
       orderedQuantity: cart.orderedQuantity,
       orderedTotalPrice: cart.orderedTotalPrice,
+      // One unit as charged, its price before discount and the discount %,
+      // all saved at checkout (null on lines ordered before each was saved).
+      unitPrice: cart.unitPrice ?? null,
+      regularUnitPrice: cart.regularUnitPrice ?? null,
+      discountPercent: cart.discountPercent ?? null,
       category: cart.category,
       product: cart.product,
       coupon: cart.coupon,
@@ -5242,14 +5255,21 @@ export class AdminService implements OnModuleInit {
       // the whole order. Whole taka per unit (chargedUnitPriceOf), so the
       // line is exactly unit x quantity, as the storefront shows it.
       const best = bestDiscount(cart.product, now);
+      const base = basePriceOf(cart.product.sellingPrice, priceOverride);
       const unit = chargedUnitPriceOf({
         ...cart.product,
-        sellingPrice: basePriceOf(cart.product.sellingPrice, priceOverride),
+        sellingPrice: base,
         discountPercentage: best.percent,
       });
       cart.totalPrice = unit * Number(cart.Quantity);
       // The line as ordered, kept when items are later cancelled/returned.
       cart.unitPrice = unit;
+      // ...and its price without the discount, for the order pages.
+      cart.regularUnitPrice = chargedUnitPriceOf({
+        ...cart.product,
+        sellingPrice: base,
+        discountPercentage: 0,
+      });
       cart.orderedQuantity = Number(cart.Quantity);
       cart.orderedTotalPrice = cart.totalPrice;
       // which discount it got (for the order page and reports)
@@ -5601,6 +5621,9 @@ export class AdminService implements OnModuleInit {
       delete myDto.id;
       myDto.ifStock = false;
       if (myDto.ageBadge !== undefined) myDto.ageBadge = parseAgeBadge(myDto.ageBadge);
+      if (myDto.displayPriority !== undefined) {
+        myDto.displayPriority = parseDisplayPriority(myDto.displayPriority);
+      }
 
       const saved = await repo.save(repo.create({ ...myDto } as Partial<ProductEntity>));
       await this.saveLegacyStock(

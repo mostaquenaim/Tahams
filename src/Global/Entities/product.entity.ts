@@ -125,6 +125,11 @@ export class ProductEntity {
   @Column({ type: 'varchar', length: 10, nullable: true })
   ageBadge: 'kids' | 'toddler' | null;
 
+  // Place on the storefront's category and product type pages: higher comes
+  // first, equal numbers newest first. Set on the product form.
+  @Column({ default: 0 })
+  displayPriority: number;
+
   @Column({ default: 0 })
   totalViews: number;
 

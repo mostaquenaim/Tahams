@@ -621,6 +621,123 @@ describe('lines ordered before the original was saved', () => {
   });
 });
 
+/* ---------------- price before discount (order pages) ---------------- */
+
+describe('price before discount, saved at checkout', () => {
+  const pricesOf = async (cartId: number) =>
+    (
+      await q(
+        `SELECT "Quantity", "totalPrice", "unitPrice", "regularUnitPrice", "discountPercent"
+           FROM cart WHERE id = $1`,
+        [cartId],
+      )
+    )[0];
+
+  it('discounted line: 999 -10% +5% charges 950, before discount 999 +5% = 1049', async () => {
+    const o = await orderOf(2);
+    expect(await pricesOf(o.carts[0])).toEqual({
+      Quantity: 2,
+      totalPrice: 1900,
+      unitPrice: 950,
+      regularUnitPrice: 1049, // 1048.95 rounded up, like the product page
+      discountPercent: 10,
+    });
+  });
+
+  it('no discount: before discount = charged, discount 0', async () => {
+    const who = newShopper();
+    const p = await product(50, {
+      sellingPrice: 999,
+      discountPercentage: 0,
+      vatPercentage: 5,
+    });
+    const c = await cartLine(p.slug, 1, who);
+    await placeOrder([c]);
+    expect(await pricesOf(c)).toMatchObject({
+      unitPrice: 1049,
+      regularUnitPrice: 1049,
+      discountPercent: 0,
+    });
+  });
+
+  it("size with its own price: both prices use the size's price, not the selling price", async () => {
+    const who = newShopper();
+    const p = await product(50, {
+      sellingPrice: 999,
+      discountPercentage: 15,
+      vatPercentage: 0,
+    });
+    const c = await cartLine(p.slug, 1, who);
+    const set = await q(
+      `UPDATE product_variant SET "priceOverride" = 1199
+        WHERE "productId" = $1 AND "categoryId" IS NULL AND NOT retired
+        RETURNING id`,
+      [p.id],
+    );
+    // UPDATE ... RETURNING through TypeORM gives [rows, rowCount]
+    expect(set[1]).toBe(1);
+    await placeOrder([c]);
+    // 1199 - 15% = 1019.15 -> 1020 ; before discount 1199
+    expect(await pricesOf(c)).toMatchObject({
+      unitPrice: 1020,
+      regularUnitPrice: 1199,
+      discountPercent: 15,
+      totalPrice: 1020,
+    });
+  });
+
+  it('customer order endpoint sends the saved prices, and not the variant', async () => {
+    const o = await orderOf(2);
+    const [line]: any[] = await admin.getBuyingHistoryByToken(o.token, o.who);
+    expect(line).toMatchObject({
+      Quantity: 2,
+      totalPrice: 1900,
+      unitPrice: 950,
+      regularUnitPrice: 1049,
+      discountPercent: 10,
+    });
+    expect(line.variant).toBeUndefined();
+    expect(line.discountSource).toBeUndefined();
+  });
+
+  it('admin order endpoint sends the saved prices and the size price (for old lines)', async () => {
+    const o = await orderOf(1);
+    const lines: any[] = await admin.getOrderGroupByHistoryId(String(o.order.id));
+    expect(lines[0]).toMatchObject({
+      unitPrice: 950,
+      regularUnitPrice: 1049,
+      discountPercent: 10,
+    });
+    expect(lines[0].variant).toHaveProperty('priceOverride', null);
+  });
+
+  it('after a partial cancel the line keeps its unit prices; total = unit x units left', async () => {
+    const o = await orderOf(3);
+    await approve((await request(o, o.carts[0], 1)).id);
+    const [line]: any[] = await admin.getBuyingHistoryByToken(o.token, o.who);
+    expect(line).toMatchObject({
+      Quantity: 2,
+      totalPrice: 1900, // 950 x 2
+      orderedTotalPrice: 2850,
+      unitPrice: 950,
+      regularUnitPrice: 1049,
+    });
+  });
+
+  it('a discount that changes after the order does not change the saved prices', async () => {
+    const o = await orderOf(1);
+    await q(
+      `UPDATE product SET "sellingPrice" = 1500, "discountPercentage" = 30 WHERE id = $1`,
+      [o.products[0].id],
+    );
+    expect(await pricesOf(o.carts[0])).toMatchObject({
+      unitPrice: 950,
+      regularUnitPrice: 1049,
+      discountPercent: 10,
+    });
+  });
+});
+
 /* ---------------- at the same moment ---------------- */
 
 describe('at the same moment', () => {

@@ -68,6 +68,13 @@ export class CartsEntity {
     @Column({ type: 'double precision', nullable: true })
     unitPrice: number | null
 
+    // One unit's price at checkout WITHOUT the discount (price + vat, whole
+    // taka): what the admin and customer order pages strike through next to
+    // unitPrice.
+    // NULL for lines ordered before this was saved.
+    @Column({ type: 'int', nullable: true })
+    regularUnitPrice: number | null
+
     // The discount that won at checkout (docs/DISCOUNTS.md): its percent and
     // where it came from ('product' or 'type'). NULL on lines ordered before
     // this was recorded, or with no discount.
