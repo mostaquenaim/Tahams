@@ -14,7 +14,7 @@ The backend API for [Tahams](https://tahamsbd.com) — a clothing brand based in
 | Image hosting (partial) | Cloudinary — the backend only issues a signed upload signature; uploads themselves go directly from the client to Cloudinary |
 | Email | Nodemailer via Gmail SMTP (`smtp.gmail.com:465`) |
 | Courier | Pathao Merchant API (OAuth token + order creation) |
-| Fraud check | FraudSpy API (phone-number lookup) |
+| Customer delivery history | Pathao merchant panel API (phone-number lookup, undocumented by Pathao) |
 
 ## Project Structure
 
@@ -74,7 +74,8 @@ All routes below are served under the `/api/admin` prefix unless noted otherwise
 - Return/cancellation requests, with an approval step that adjusts the related cart quantity
 
 **Fraud prevention**
-- `POST /fraud-check` — looks up a phone number against the FraudSpy API
+- `POST /customer-delivery-history` — a phone number's delivery record with Pathao (needs `orders:view`), see `src/Admin/customer-history/`. The answer is saved per number and reused for 24 hours; at most 5 lookups a minute reach Pathao, and a 429 or refused login pauses them for 5 minutes
+- `GET /customer-delivery-history/saved?orders=1,2` — saved answers for the Orders list; never calls Pathao
 
 **Marketing**
 - Banners (create, update, delete, replace image)
@@ -90,7 +91,7 @@ All routes below are served under the `/api/admin` prefix unless noted otherwise
 
 ## Prerequisites
 
-- **Node.js 18 or later** — the fraud-check integration calls the built-in global `fetch`, which requires Node ≥ 18
+- **Node.js 18 or later**
 - npm (bundled with Node.js)
 - **PostgreSQL** — a database to connect to. You don't need it installed ahead of time; step 3 below covers getting one running (including a Docker option if you'd rather not install PostgreSQL locally at all)
 
@@ -140,7 +141,7 @@ copy .env.example .env
 | `SESSION_SECRET` / `SESSION_MAX_AGE` | Present in `.env` for `express-session`, but no session middleware is currently registered anywhere in the app — safe to fill with placeholder values |
 | `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | [Cloudinary](https://cloudinary.com/) credentials, used only to generate a signed upload signature (`GET /api/admin/cloudinary-signature`) for direct client-side uploads into a `products` folder |
 | `PATHAO_CLIENT_ID` / `PATHAO_CLIENT_SECRET` / `PATHAO_USERNAME` / `PATHAO_PASSWORD` / `PATHAO_BASE_URL` | Pathao Merchant API credentials for courier order creation |
-| `FRAUDSPY_API_KEY` / `FRAUDURL` | [FraudSpy](https://fraudspy.com.bd/) API used by `POST /api/admin/fraud-check` |
+| `PATHAO_MERCHANT_USERNAME` / `PATHAO_MERCHANT_PASSWORD` | Optional. Login for merchant.pathao.com, used by `POST /api/admin/customer-delivery-history`; falls back to `PATHAO_USERNAME` / `PATHAO_PASSWORD` |
 
 ### 3. Set up PostgreSQL
 

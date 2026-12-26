@@ -1477,13 +1477,6 @@ export class AdminController {
     res.sendFile(filePath, { root: './uploads' });
   }
 
-  // fraud check
-  @Public()
-  @Post('fraud-check')
-  async fraudCheck(@Body('phone') phone: string) {
-    return this.adminService.fraudCheck(phone);
-  }
-
   // cloudinary images
   @RequireAnyPermission(P.PRODUCTS_CREATE, P.PRODUCTS_EDIT, P.CONTENT_MANAGE, P.CATALOG_MANAGE)
   @Get('cloudinary-signature')

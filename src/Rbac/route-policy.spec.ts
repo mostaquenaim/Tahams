@@ -80,6 +80,8 @@ describe('route access policies', () => {
     ['DELETE /admin/delete-category/:id', P.CATALOG_DELETE],
     ['PUT /admin/delete-history/:id', P.ORDERS_DELETE],
     ['PATCH /admin/update-buying-history-status-by-token/:token', P.ORDERS_UPDATE_STATUS],
+    ['POST /admin/customer-delivery-history', P.ORDERS_VIEW],
+    ['GET /admin/customer-delivery-history/saved', P.ORDERS_VIEW],
     ['GET /admin/get-all-users', P.CUSTOMERS_VIEW],
     ['GET /admin/admin-all-carts', P.CUSTOMERS_VIEW],
     ['PUT /admin/sync-sales-count', P.SYSTEM_SYNC],
