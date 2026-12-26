@@ -90,6 +90,9 @@ import { ReportsController } from "../reports/reports.controller";
 import { ReportsService } from "../reports/reports.service";
 import { SitemapController } from "../sitemap/sitemap.controller";
 import { SitemapService } from "../sitemap/sitemap.service";
+import { CustomerHistoryController } from "../customer-history/customer-history.controller";
+import { PathaoHistoryEntity } from "src/Global/Entities/pathao-history.entity";
+import { PathaoHistoryService } from "../customer-history/pathao-history.service";
 // dotenv.config();
 
 @Module({
@@ -147,6 +150,7 @@ import { SitemapService } from "../sitemap/sitemap.service";
             // "Combine products" (docs/COMBINE_PRODUCTS.md)
             ProductCombineDismissalEntity,
             PartnerEntity,
+            PathaoHistoryEntity,
             ReturnEntity,
             RoleEntity,
             RolePermissionEntity,
@@ -173,6 +177,7 @@ import { SitemapService } from "../sitemap/sitemap.service";
         HeroSlidesController,
         ReportsController,
         SitemapController,
+        CustomerHistoryController,
     ],
     providers: [
         AdminService,
@@ -201,6 +206,7 @@ import { SitemapService } from "../sitemap/sitemap.service";
         AgeBadgeMigration,
         HeroSlidesService,
         SitemapService,
+        PathaoHistoryService,
         ReportsService,
     ],
 })

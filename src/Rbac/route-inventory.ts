@@ -16,6 +16,7 @@ import { PaymentMethodsController } from 'src/Admin/payment-methods/payment-meth
 import { HeroSlidesController } from 'src/Admin/hero-slides/hero-slides.controller';
 import { ReportsController } from 'src/Admin/reports/reports.controller';
 import { SitemapController } from 'src/Admin/sitemap/sitemap.controller';
+import { CustomerHistoryController } from 'src/Admin/customer-history/customer-history.controller';
 import { ACCESS_POLICY_KEY, PERMISSIONS_KEY } from './access.decorators';
 
 // Every HTTP route the app serves, read from controller metadata. Used by
@@ -35,6 +36,7 @@ export const CONTROLLERS = [
   HeroSlidesController,
   ReportsController,
   SitemapController,
+  CustomerHistoryController,
 ];
 
 export type RouteInfo = {
