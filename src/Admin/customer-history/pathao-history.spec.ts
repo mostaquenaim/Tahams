@@ -53,6 +53,28 @@ describe('parseUserSuccess', () => {
       rating: 'good_customer',
     });
   });
+  // seen in production 2026-12-26: no `customer` at all
+  it('reads an answer that has only a rating', () => {
+    const body = (customer_rating: unknown) => ({
+      data: { version: 2, address_book: null, customer_rating },
+    });
+    expect(parseUserSuccess(PHONE, body('new_customer'))).toEqual({
+      phone: PHONE,
+      found: true,
+      total: null,
+      delivered: null,
+      notDelivered: null,
+      successRatio: null,
+      rating: 'new_customer',
+    });
+    for (const none of [null, '']) {
+      expect(parseUserSuccess(PHONE, body(none))).toMatchObject({
+        found: false,
+        rating: null,
+      });
+    }
+    expect(parseUserSuccess(PHONE, body({ level: 3 }))).toBeNull();
+  });
   it.each([
     [undefined],
     ['<html>'],

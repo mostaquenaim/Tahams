@@ -34,7 +34,7 @@ export function parseUserSuccess(
   body: any,
 ): DeliveryHistory | null {
   const data = body?.data;
-  if (!data || typeof data !== 'object' || !('customer' in data)) return null;
+  if (!data || typeof data !== 'object') return null;
 
   const empty: DeliveryHistory = {
     phone,
@@ -45,10 +45,15 @@ export function parseUserSuccess(
     successRatio: null,
     rating: null,
   };
-  const customer = data.customer;
-  if (customer === null) return empty;
-
+  // For some numbers Pathao leaves `customer` (the counts) out and sends
+  // only { version, address_book, customer_rating }.
+  const customer = data.customer ?? {};
   const rawRating = customer.customer_rating ?? data.customer_rating;
+  const noRating = rawRating === null || rawRating === '';
+  if (!rawRating && (data.customer === null || (!data.customer && noRating))) {
+    return empty;
+  }
+
   const rating =
     typeof rawRating === 'string' && rawRating.trim() ? rawRating.trim() : null;
   const total = toCount(customer.total_delivery);

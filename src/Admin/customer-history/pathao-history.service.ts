@@ -140,7 +140,9 @@ export class PathaoHistoryService {
     const history = parseUserSuccess(phone, body);
     if (!history) {
       this.logger.error(
-        `Unknown answer shape, data keys: ${Object.keys(body?.data ?? {})}`,
+        `Unknown answer shape, data keys: ${Object.keys(body?.data ?? {})}, ` +
+          `customer: ${typeof body?.data?.customer}, ` +
+          `customer_rating: ${typeof body?.data?.customer_rating}`,
       );
       throw new BadGatewayException(
         'Pathao sent an answer we could not read. Its API may have changed.',
